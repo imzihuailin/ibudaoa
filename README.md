@@ -1,4 +1,4 @@
-# ibudaoa 我步道啊
+# ibudaoa
 
 一个自动生成校园跑记录的 APP
 
