@@ -23,8 +23,8 @@ android {
         applicationId = "io.github.ibudaoa"
         minSdk = 29
         targetSdk = 36
-        versionCode = 105
-        versionName = "1.0.7"
+        versionCode = 106
+        versionName = "1.0.8"
         buildConfigField("String", "REPOSITORY_URL", "\"$localRepositoryUrl\"")
         ndk { abiFilters += listOf("arm64-v8a") }
     }

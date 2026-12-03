@@ -185,6 +185,7 @@ class MainActivity : ComponentActivity() {
                             onArchiveConfirmedAutomatic = model::archiveConfirmedAutomatic,
                             onDiscardUnconfirmedAutomatic = model::discardUnconfirmedAutomatic,
                             onCheckUpdates = model::checkUpdates,
+                            onUpdateNoticeShown = model::markUpdateNoticeShown,
                             onSaveMapKey = model::saveMapKey,
                             onCancelCapture = {
                                 model.cancelCapture()

@@ -1,5 +1,7 @@
 package io.github.ibudaoa.ui
 
+import android.widget.Toast
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -70,6 +72,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalUriHandler
 import io.github.ibudaoa.maps.CampusMap
@@ -108,6 +111,11 @@ import io.github.ibudaoa.domain.PreparationStepResolver
 import io.github.ibudaoa.data.DiagnosticStore
 import io.github.ibudaoa.roads.RoadBatchPhase
 import io.github.ibudaoa.roads.RoadLinkFailure
+import io.github.ibudaoa.running.AutomaticVerificationState
+import io.github.ibudaoa.updates.ReleaseRepository
+import io.github.ibudaoa.updates.ReleaseUpdateClient
+import io.github.ibudaoa.updates.UpdatePhase
+import io.github.ibudaoa.updates.UpdateSource
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -176,7 +184,8 @@ fun IbudaoaApp(
     onDismissAutomaticNotice: () -> Unit,
     onDiscardUnconfirmedAutomatic: () -> Unit,
     onArchiveConfirmedAutomatic: () -> Unit,
-    onCheckUpdates: () -> Unit,
+    onCheckUpdates: (UpdateSource) -> Unit,
+    onUpdateNoticeShown: (String) -> Unit,
     onSaveMapKey: (String, (Boolean) -> Unit) -> Unit,
     onDiagnosticMode: (Boolean) -> Unit,
 ) {
@@ -259,6 +268,23 @@ fun IbudaoaApp(
                 attemptedRoadScope = roadScopeKey
                 onAcknowledgePreparation()
             }
+        }
+    }
+
+    val updateNotice = state.pendingUpdateNotice
+    val warmupPending = warmupReason != null && handledWarmupReason != warmupReason.name
+    val canShowUpdateNotice = foreground && state.loaded && !state.locationStartupPending &&
+        !state.automaticRestoring && !state.automaticRun.blocksExternalUi && !state.capture.active &&
+        !state.automaticRun.manualConfirmationAvailable &&
+        state.automaticRun.verification != AutomaticVerificationState.VERIFYING &&
+        !showWarmup && !showSummary && !confirmDamagedTask && !confirmClear && !showGapCheck &&
+        !showManualGaps && !showRoadDirections && !showSettingsMapKey && !warmupPending
+    val context = LocalContext.current
+    val inspecting = LocalInspectionMode.current
+    LaunchedEffect(updateNotice, canShowUpdateNotice) {
+        if (canShowUpdateNotice && updateNotice != null && !inspecting) {
+            Toast.makeText(context, "发现新版本 v$updateNotice", Toast.LENGTH_SHORT).show()
+            onUpdateNoticeShown(updateNotice)
         }
     }
 
@@ -836,7 +862,7 @@ private fun Metric(label: String, value: String, modifier: Modifier = Modifier) 
 }
 
 @Composable
-internal fun SettingsPage(state: AppState, onExit: () -> Unit, onConnect: () -> Unit, onMessage: (String) -> Unit, onCheckUpdates: () -> Unit, onDiagnosticMode: (Boolean) -> Unit, onConfigureMapKey: () -> Unit) {
+internal fun SettingsPage(state: AppState, onExit: () -> Unit, onConnect: () -> Unit, onMessage: (String) -> Unit, onCheckUpdates: (UpdateSource) -> Unit, onDiagnosticMode: (Boolean) -> Unit, onConfigureMapKey: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -877,29 +903,81 @@ internal fun SettingsPage(state: AppState, onExit: () -> Unit, onConnect: () -> 
                 }
             }
         }
-        val repository=io.github.ibudaoa.updates.ReleaseRepository.parse(BuildConfig.REPOSITORY_URL)
-        val uriHandler=LocalUriHandler.current
+        val repository = remember { ReleaseRepository.parse(BuildConfig.REPOSITORY_URL) }
+        val uriHandler = LocalUriHandler.current
         val inspecting = LocalInspectionMode.current
-        fun openPage(url:String) {
-            if (inspecting || state.automaticRun.blocksExternalUi) return
-            runCatching { uriHandler.openUri(url) }.onFailure { onMessage("无法打开页面，请检查浏览器。") }
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        val foreground = lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.RESUMED)
+        val updatesAllowed = !state.automaticRun.blocksExternalUi
+        fun openPage(url: String): Boolean {
+            if (inspecting || !updatesAllowed || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return false
+            return runCatching { uriHandler.openUri(url) }
+                .onFailure { onMessage("无法打开页面，请检查浏览器。") }.isSuccess
         }
-        val update=state.updateCheck
-        var showUpdate by rememberSaveable { mutableStateOf(false) }
-        LaunchedEffect(update) { showUpdate=update.phase==io.github.ibudaoa.updates.UpdatePhase.AVAILABLE }
-        if(showUpdate)AlertDialog(onDismissRequest={ showUpdate=false },
-            title={ Text("发现新版本") },
-            text={ Text("发现新版本 ${update.version}，当前版本 ${BuildConfig.VERSION_NAME}。请在发行页下载新版 APK。") },
-            confirmButton = {
-                val page = update.version?.let { repository?.releasePage(it) }
-                TextButton(enabled = page != null, onClick = { page?.let(::openPage); showUpdate = false }) {
-                    Text("打开发行版")
+        val update = state.updateCheck
+        var choosingCheckSource by rememberSaveable { mutableStateOf(false) }
+        var downloadVersion by rememberSaveable { mutableStateOf<String?>(null) }
+        var downloadSource by remember { mutableStateOf<UpdateSource?>(null) }
+        var downloadError by remember { mutableStateOf<String?>(null) }
+        val version = downloadVersion
+        val selectedDownload = downloadSource
+        LaunchedEffect(version, selectedDownload, foreground, updatesAllowed) {
+            if (!foreground || !updatesAllowed) {
+                downloadSource = null
+                if (!updatesAllowed) {
+                    choosingCheckSource = false
+                    downloadVersion = null
                 }
-            },
-            dismissButton = { TextButton(onClick = { showUpdate = false }) { Text("关闭") } })
-        ToolCard("检查更新", "当前版本 ${BuildConfig.VERSION_NAME} · ${update.label}", Icons.Default.Refresh, Icons.Default.Refresh,
-            enabled = !state.automaticRun.blocksExternalUi && update.phase!=io.github.ibudaoa.updates.UpdatePhase.CHECKING) {
-            onCheckUpdates()
+                return@LaunchedEffect
+            }
+            if (version == null || selectedDownload == null) return@LaunchedEffect
+            val result = repository?.let {
+                withContext(Dispatchers.IO) {
+                    ReleaseUpdateClient().use { client -> client.resolveDownload(it, selectedDownload, version) }
+                }
+            }
+            val url = result?.url
+            if (url != null && openPage(url)) {
+                downloadVersion = null
+            } else if (url == null) {
+                downloadError = when (result?.phase) {
+                    UpdatePhase.NO_APK -> "${selectedDownload.label} 暂无 v$version 的 APK，可切换来源或稍后重试。"
+                    else -> "无法核对 ${selectedDownload.label} 的 APK，可切换来源或稍后重试。"
+                }
+            }
+            downloadSource = null
+        }
+        if (choosingCheckSource && updatesAllowed) {
+            UpdateSourceDialog("选择检查更新源", selected = state.updateSource, onDismiss = { choosingCheckSource = false }) {
+                choosingCheckSource = false
+                onCheckUpdates(it)
+            }
+        }
+        if (version != null && updatesAllowed) {
+            UpdateSourceDialog(
+                title = "选择 v$version 下载源",
+                status = selectedDownload?.let { "正在核对 ${it.label} 的 APK…" } ?: downloadError,
+                enabled = selectedDownload == null,
+                onDismiss = {
+                    downloadVersion = null
+                    downloadSource = null
+                },
+            ) {
+                downloadError = null
+                downloadSource = it
+            }
+        }
+        ToolCard("检查更新", "当前版本 ${BuildConfig.VERSION_NAME} · ${state.updateSource.label} · ${update.label}",
+            Icons.Default.Refresh, Icons.Default.Refresh,
+            enabled = updatesAllowed && update.phase != UpdatePhase.CHECKING) {
+            choosingCheckSource = true
+        }
+        state.availableUpdateVersion?.let { availableVersion ->
+            ToolCard("更新", "v$availableVersion", Icons.Default.Refresh, Icons.AutoMirrored.Filled.OpenInNew,
+                enabled = updatesAllowed) {
+                downloadError = null
+                downloadVersion = availableVersion
+            }
         }
         ToolCard("高德地图", state.mapKeyStatus.label, Icons.Default.Map, Icons.Default.Edit,
             enabled = !state.busy && !state.capture.active && !state.automaticRun.blocksExternalUi &&
@@ -925,6 +1003,32 @@ internal fun SettingsPage(state: AppState, onExit: () -> Unit, onConnect: () -> 
         }
 
     }
+}
+
+@Composable
+private fun UpdateSourceDialog(
+    title: String,
+    selected: UpdateSource? = null,
+    status: String? = null,
+    enabled: Boolean = true,
+    onDismiss: () -> Unit,
+    onSelect: (UpdateSource) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                status?.let { Text(it) }
+                for (source in UpdateSource.entries) {
+                    TextButton(onClick = { onSelect(source) }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (source == selected) "${source.label}（当前）" else source.label)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }
 
 @Composable

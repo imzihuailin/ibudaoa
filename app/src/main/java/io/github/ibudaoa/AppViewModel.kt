@@ -60,6 +60,12 @@ import kotlinx.coroutines.ensureActive
 import io.github.ibudaoa.maps.MapKeys
 import io.github.ibudaoa.maps.MapKeyStatus
 import kotlinx.coroutines.withContext
+import io.github.ibudaoa.updates.ReleaseRepository
+import io.github.ibudaoa.updates.ReleaseUpdateClient
+import io.github.ibudaoa.updates.ReleaseUpdateDecoder
+import io.github.ibudaoa.updates.UpdatePhase
+import io.github.ibudaoa.updates.UpdateSource
+import io.github.ibudaoa.updates.UpdateSummary
 
 data class AppState(
     val mapKeyStatus: MapKeyStatus = MapKeyStatus.LOADING,
@@ -117,7 +123,10 @@ data class AppState(
     val automaticRoute:FixedPointRoute?=null,
     val automaticPosition:io.github.ibudaoa.domain.CampusCoordinate?=null,
     val executionRequirements:RunRuntimeRequirements?=null,
-    val updateCheck:io.github.ibudaoa.updates.UpdateSummary=io.github.ibudaoa.updates.UpdateSummary(),
+    val updateSource: UpdateSource = UpdateSource.GITEE,
+    val updateCheck: UpdateSummary = UpdateSummary(),
+    val availableUpdateVersion: String? = null,
+    val pendingUpdateNotice: String? = null,
 )
 
 internal val AppState.preparationRoadReport: RoadBatchReport?
@@ -135,8 +144,16 @@ private data class RoadComputation(val base: ObservedRoadGraph?, val graph: Obse
 enum class CaptureAction { OPEN_CERTIFICATE_SETTINGS, REQUEST_VPN, OPEN_OFFICIAL, STOP_CAPTURE }
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
+    private companion object {
+        var startupUpdateStarted = false
+    }
+
     private val store = DiagnosticStore(application)
-    private val mutableState = MutableStateFlow(AppState())
+    private val updatePreferences = application.getSharedPreferences("updates", Application.MODE_PRIVATE)
+    private val savedUpdateSource = UpdateSource.entries.firstOrNull {
+        it.name == updatePreferences.getString("check_source", null)
+    } ?: UpdateSource.GITEE
+    private val mutableState = MutableStateFlow(AppState(updateSource = savedUpdateSource))
     val state = mutableState.asStateFlow()
     private val messages = Channel<String>(Channel.BUFFERED)
     val events = messages.receiveAsFlow()
@@ -1681,7 +1698,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onForegroundLost() {
-        updateClient?.close();updateJob?.cancel()
         accountForeground=false
         if(backgroundExecution && BackgroundPolicy.unrestricted(getApplication())) {
             mutableState.update { it.copy(displayFix=null) }
@@ -1733,31 +1749,54 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if(automaticController==null)recoveryGate.reset()
         resumeAccount()
         mutableState.update { it.copy(session = it.session.onForegroundReturned()) }
+        if (!startupUpdateStarted) {
+            startupUpdateStarted = true
+            requestUpdateCheck(state.value.updateSource, automatic = true)
+        }
     }
 
-    private var updateJob:Job?=null
-    private var updateClient:io.github.ibudaoa.updates.ReleaseUpdateClient?=null
-    fun checkUpdates() {
-        if(state.value.automaticRun.blocksExternalUi)return
-        if(updateJob?.isActive==true)return
-        val repository=io.github.ibudaoa.updates.ReleaseRepository.parse(io.github.ibudaoa.BuildConfig.REPOSITORY_URL)
-        if(repository==null) {
-            mutableState.update { it.copy(updateCheck=io.github.ibudaoa.updates.UpdateSummary(io.github.ibudaoa.updates.UpdatePhase.NOT_CONFIGURED)) }
-            return showMessage("项目仓库和更新源尚未配置。")
+    private var updateJob: Job? = null
+
+    fun checkUpdates(source: UpdateSource) {
+        if (!accountForeground || state.value.automaticRun.blocksExternalUi || updateJob?.isActive == true) return
+        updatePreferences.edit().putString("check_source", source.name).apply()
+        mutableState.update { it.copy(updateSource = source) }
+        requestUpdateCheck(source, automatic = false)
+    }
+
+    fun markUpdateNoticeShown(version: String) {
+        mutableState.update {
+            if (it.pendingUpdateNotice == version) it.copy(pendingUpdateNotice = null) else it
         }
-        updateJob=viewModelScope.launch {
-            val client=io.github.ibudaoa.updates.ReleaseUpdateClient();updateClient=client
-            mutableState.update { it.copy(updateCheck=io.github.ibudaoa.updates.UpdateSummary(io.github.ibudaoa.updates.UpdatePhase.CHECKING)) }
-            try {
-                val result=withContext(Dispatchers.IO) { client.check(repository,io.github.ibudaoa.BuildConfig.VERSION_NAME) }
-                if(accountForeground) {
-                    mutableState.update { it.copy(updateCheck=result) }
-                    if(result.phase!=io.github.ibudaoa.updates.UpdatePhase.AVAILABLE)showMessage(result.label)
-                }
-            } catch(e:CancellationException) {
-                mutableState.update { it.copy(updateCheck=io.github.ibudaoa.updates.UpdateSummary(io.github.ibudaoa.updates.UpdatePhase.INTERRUPTED)) }
-                throw e
-            } finally { client.close();if(updateClient===client)updateClient=null }
+    }
+
+    private fun requestUpdateCheck(source: UpdateSource, automatic: Boolean) {
+        val repository = ReleaseRepository.parse(BuildConfig.REPOSITORY_URL)
+        if (repository == null) {
+            if (!automatic) {
+                mutableState.update { it.copy(updateCheck = UpdateSummary(UpdatePhase.NOT_CONFIGURED, source = source)) }
+                showMessage("项目更新源尚未配置。")
+            }
+            return
+        }
+        mutableState.update { it.copy(updateCheck = UpdateSummary(UpdatePhase.CHECKING, source = source)) }
+        updateJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                ReleaseUpdateClient().use { it.check(repository, source, BuildConfig.VERSION_NAME) }
+            }
+            mutableState.update { current ->
+                val found = result.version
+                val previous = current.availableUpdateVersion
+                val newest = if (found != null && (previous == null || ReleaseUpdateDecoder.isNewer(found, previous))) {
+                    found
+                } else previous
+                current.copy(
+                    updateCheck = if (automatic && found == null) UpdateSummary(source = source) else result,
+                    availableUpdateVersion = newest,
+                    pendingUpdateNotice = found ?: current.pendingUpdateNotice,
+                )
+            }
+            if (!automatic && accountForeground && result.phase != UpdatePhase.AVAILABLE) showMessage(result.label)
         }
     }
 
