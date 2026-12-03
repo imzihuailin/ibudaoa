@@ -57,9 +57,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import io.github.ibudaoa.maps.MapKeys
+import io.github.ibudaoa.maps.MapKeyStatus
 import kotlinx.coroutines.withContext
 
 data class AppState(
+    val mapKeyStatus: MapKeyStatus = MapKeyStatus.LOADING,
+    val mapKeyAvailable: Boolean = false,
+    val roadProviderFailure: RoadLinkFailure? = null,
     val automaticRestoring: Boolean = false,
     val automaticJournalDamaged: Boolean = false,
     val automaticRecoveryIssue: String? = null,
@@ -194,6 +199,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     init {
+        viewModelScope.launch {
+            val status = MapKeys.load(application)
+            mutableState.update { it.copy(mapKeyStatus = status, mapKeyAvailable = MapKeys.current() != null) }
+        }
         viewModelScope.launch {
             val enabled=withContext(Dispatchers.IO) {
                 val value=io.github.ibudaoa.running.DiagnosticMode.enabled(getApplication())
@@ -342,7 +351,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             io.github.ibudaoa.domain.SessionPhase.AWAITING_VERDICT,io.github.ibudaoa.domain.SessionPhase.QUERY_FAILED))
             return blockRunningPlan(RunningPlanProblem.TASK_STATE)
         val baseline=initial.config ?: return showMessage("请先完成学校配置。")
-        if(!initial.mapConsent || !initial.capturedConfig) return showMessage("请先完成跑前热身。")
+        if(!initial.mapKeyAvailable || !initial.mapConsent || !initial.capturedConfig) return showMessage("请先完成跑前热身。")
         if (initial.roadEvidence == null && initial.roadReport == null && initial.manualGaps == null && initial.reviewedDirections == null) {
             continuePreparation(lifecycle)
             val pending = roadJob ?: return
@@ -1016,7 +1025,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun prepareLocalPreview() {
         val snapshot = state.value
-        if (snapshot.busy || snapshot.capture.active || !snapshot.mapConsent || roadJob != null) return
+        if (snapshot.busy || snapshot.capture.active || !snapshot.mapKeyAvailable || !snapshot.mapConsent || roadJob != null) return
         val config = snapshot.config ?: return
         val graph = snapshot.roadGraph ?: return
         preparingRun=false;runGrant=null;preparedRunningPlan=null
@@ -1092,8 +1101,34 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         finally { mutableState.update { it.copy(busy=false) }; previewJob=null }
     }
 
-    fun acknowledgePreparation() = operation {
-        store.acknowledgePreparation()
+    fun acknowledgePreparation() {
+        if (!state.value.mapKeyAvailable) return showMessage("请先配置高德 Key。")
+        operation { store.acknowledgePreparation() }
+    }
+
+    fun saveMapKey(input: String, onResult: (Boolean) -> Unit) {
+        val snapshot = state.value
+        if (snapshot.busy || snapshot.capture.active || snapshot.automaticRun.blocksExternalUi ||
+            snapshot.mapKeyStatus == MapKeyStatus.LOADING || MapKeys.normalize(input) == null) {
+            onResult(false)
+            return
+        }
+        operation {
+            val status = try {
+                MapKeys.save(getApplication(), input)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                onResult(false)
+                return@operation
+            }
+            mutableState.update {
+                it.copy(mapKeyStatus = status, mapKeyAvailable = true,
+                    roadProviderFailure = if (status == MapKeyStatus.RESTART_REQUIRED) it.roadProviderFailure else null)
+            }
+            onResult(true)
+            showMessage(if (status == MapKeyStatus.RESTART_REQUIRED) status.label else "高德 Key 已保存。")
+        }
     }
 
     private fun hasPreciseLocation(): Boolean = getApplication<Application>().checkSelfPermission(
@@ -1311,11 +1346,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val config = snapshot.config ?: return
-        if (!hasPreciseLocation() || !snapshot.mapConsent || !BuildConfig.MAP_KEY_CONFIGURED || snapshot.capture.active) return
+        if (!hasPreciseLocation() || !snapshot.mapConsent || !snapshot.mapKeyAvailable || snapshot.capture.active) return
         val plan = runCatching { RoadBatchPlan.create(config, snapshot.connectionEpoch) }.getOrNull()
             ?: return mutableState.update { it.copy(preparationError = "当前学校配置暂时无法核对道路，请重试。") }
         CaptureVpnService.stopOwned(getApplication())
-        mutableState.update { it.copy(busy = true, preparationError = null,
+        mutableState.update { it.copy(busy = true, preparationError = null, roadProviderFailure = null,
             roadReport = RoadBatchReport(plan.scope, RoadBatchPhase.RUNNING, plan.candidateCount, plan.requests.size),
             roadEvidence = null, roadGraph = null, routeResult = null) }
         roadJob = viewModelScope.launch {
@@ -1329,14 +1364,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         try {
                             RoadLinkOutcome.Received(AmapWalkingRoadSource(getApplication()).probe(request, true, lifecycle))
                         } catch (e: RoadProbeException) {
-                            RoadLinkOutcome.Failed(when (e.reason) {
+                            val failure = when (e.reason) {
                                 RoadProbeFailure.EMPTY_RESULT -> RoadLinkFailure.NO_ROUTE
                                 RoadProbeFailure.AUTHORIZATION -> RoadLinkFailure.AUTHORIZATION
                                 RoadProbeFailure.QUOTA -> RoadLinkFailure.QUOTA
                                 RoadProbeFailure.NETWORK -> RoadLinkFailure.NETWORK
                                 RoadProbeFailure.MISMATCHED_QUERY, RoadProbeFailure.TOO_COMPLEX -> RoadLinkFailure.INVALID_REPLY
                                 else -> RoadLinkFailure.SDK_ERROR
-                            })
+                            }
+                            if (failure in setOf(RoadLinkFailure.AUTHORIZATION, RoadLinkFailure.QUOTA, RoadLinkFailure.NETWORK) &&
+                                state.value.connectionEpoch == snapshot.connectionEpoch && state.value.config == config)
+                                mutableState.update { it.copy(roadProviderFailure = failure) }
+                            RoadLinkOutcome.Failed(failure)
                         }
                     }, publish = { report ->
                         if (state.value.connectionEpoch == snapshot.connectionEpoch && state.value.config == config)
@@ -1431,7 +1470,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val config = snapshot.config ?: return
         val evidence = snapshot.roadEvidence ?: return showMessage("没有可用的已保存道路资料。")
         if (snapshot.busy || roadJob != null || !snapshot.capturedConfig || !snapshot.mapConsent ||
-            !BuildConfig.MAP_KEY_CONFIGURED || snapshot.capture.active ||
+            !snapshot.mapKeyAvailable || snapshot.capture.active ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         mutableState.update { it.copy(busy = true, gapChecking = true, gapReport = null) }
         roadJob = viewModelScope.launch {
@@ -1710,7 +1749,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val client=io.github.ibudaoa.updates.ReleaseUpdateClient();updateClient=client
             mutableState.update { it.copy(updateCheck=io.github.ibudaoa.updates.UpdateSummary(io.github.ibudaoa.updates.UpdatePhase.CHECKING)) }
             try {
-                val result=withContext(Dispatchers.IO) { client.check(repository,io.github.ibudaoa.BuildConfig.VERSION_CODE) }
+                val result=withContext(Dispatchers.IO) { client.check(repository,io.github.ibudaoa.BuildConfig.VERSION_NAME) }
                 if(accountForeground) {
                     mutableState.update { it.copy(updateCheck=result) }
                     if(result.phase!=io.github.ibudaoa.updates.UpdatePhase.AVAILABLE)showMessage(result.label)

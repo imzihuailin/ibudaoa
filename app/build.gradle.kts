@@ -6,16 +6,11 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-// Developer-owned Android SDK key. Never commit it or pass it on the command line.
-val localMapProperties = Properties().apply {
+val localProperties = Properties().apply {
     rootProject.file("local.properties").takeIf { it.isFile }?.inputStream()?.use { load(it) }
 }
-val localMapKey = localMapProperties.getProperty("amap.android.key", "").trim()
-require(localMapKey.isEmpty() || localMapKey.matches(Regex("[a-fA-F0-9]{32}"))) {
-    "Invalid local Android map key format"
-}
 
-val localRepositoryUrl = localMapProperties.getProperty("project.repository.url", "https://github.com/imzihuailin/ibudaoa").trim().removeSuffix("/").removeSuffix(".git")
+val localRepositoryUrl = localProperties.getProperty("project.repository.url", "https://github.com/imzihuailin/ibudaoa").trim().removeSuffix("/").removeSuffix(".git")
 require(localRepositoryUrl.isEmpty() || localRepositoryUrl.matches(Regex("https://github\\.com/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}"))) {
     "project.repository.url must be a public HTTPS GitHub repository URL"
 }
@@ -28,10 +23,8 @@ android {
         applicationId = "io.github.ibudaoa"
         minSdk = 29
         targetSdk = 36
-        versionCode = 100
-        versionName = "1.0.2"
-        manifestPlaceholders["amapAndroidKey"] = localMapKey
-        buildConfigField("boolean", "MAP_KEY_CONFIGURED", localMapKey.isNotEmpty().toString())
+        versionCode = 105
+        versionName = "1.0.7"
         buildConfigField("String", "REPOSITORY_URL", "\"$localRepositoryUrl\"")
         ndk { abiFilters += listOf("arm64-v8a") }
     }
@@ -96,10 +89,9 @@ dependencies {
     testImplementation(libs.junit)
 }
 
-// Never silently generate another signing identity or ship a map-less self-use release.
+// Never silently generate another signing identity for a release.
 tasks.matching { it.name == "validateSigningRelease" }.configureEach {
     doFirst {
         check(rootProject.file(".local/signing/debug.keystore").isFile) { "Fixed project signing key is required for a compatible release" }
-        check(localMapKey.isNotEmpty()) { "A configured Android map key is required for release" }
     }
 }

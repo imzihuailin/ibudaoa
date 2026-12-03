@@ -70,11 +70,13 @@ internal class ForegroundAmapLocation(private val context:Context) {
     }
     private fun openClient() {
         closeClient()
+        val apiKey = MapKeys.current() ?: return
         val currentAttempt=recovery.generation
         val gateGeneration=gate.begin()
         try {
             AMapLocationClient.updatePrivacyShow(context,true,true)
             AMapLocationClient.updatePrivacyAgree(context,true)
+            AMapLocationClient.setApiKey(apiKey)
             AMapLocationClientOption.setLocationProtocol(AMapLocationClientOption.AMapLocationProtocol.HTTPS)
             val locator=AMapLocationClient(context.applicationContext)
             client=locator

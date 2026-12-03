@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
@@ -72,6 +73,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalUriHandler
 import io.github.ibudaoa.maps.CampusMap
+import io.github.ibudaoa.maps.MapKeyStatus
 import io.github.ibudaoa.preview.PreviewPhase
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -96,6 +98,7 @@ import io.github.ibudaoa.capture.CertificateSetupPhase
 import io.github.ibudaoa.capture.CapturePhase
 import io.github.ibudaoa.capture.CapturePurpose
 import io.github.ibudaoa.capture.AccountReadOutcome
+import io.github.ibudaoa.capture.AccountSessionPhase
 import io.github.ibudaoa.BuildConfig
 import io.github.ibudaoa.diagnostics.StageVerification
 import io.github.ibudaoa.domain.ConfigurationReviewer
@@ -104,6 +107,7 @@ import io.github.ibudaoa.domain.PreparationStep
 import io.github.ibudaoa.domain.PreparationStepResolver
 import io.github.ibudaoa.data.DiagnosticStore
 import io.github.ibudaoa.roads.RoadBatchPhase
+import io.github.ibudaoa.roads.RoadLinkFailure
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -157,6 +161,7 @@ fun IbudaoaApp(
     onMapConsent: (Boolean) -> Unit,
     onLocationStartupHandled: () -> Unit,
     onReconnect: () -> Unit,
+    onVerifyAccount: () -> Unit,
     onCheckRoadGaps: () -> Unit,
     onSetManualGap: (Int, Boolean) -> Unit,
     onSetReviewedDirection: (Pair<String, String>, Boolean) -> Unit,
@@ -172,6 +177,7 @@ fun IbudaoaApp(
     onDiscardUnconfirmedAutomatic: () -> Unit,
     onArchiveConfirmedAutomatic: () -> Unit,
     onCheckUpdates: () -> Unit,
+    onSaveMapKey: (String, (Boolean) -> Unit) -> Unit,
     onDiagnosticMode: (Boolean) -> Unit,
 ) {
     val roads = rememberRoadPreparation(state)
@@ -180,6 +186,7 @@ fun IbudaoaApp(
     var showManualGaps by rememberSaveable { mutableStateOf(false) }
     var manualIndex by rememberSaveable { mutableStateOf(0) }
     var destination by rememberSaveable { mutableStateOf(Destination.RUN) }
+    var showSettingsMapKey by remember(destination) { mutableStateOf(false) }
     var showWarmup by rememberSaveable { mutableStateOf(false) }
     var skippedBattery by remember(showWarmup) { mutableStateOf(false) }
     val batteryPassed = state.batteryUnrestricted || skippedBattery
@@ -209,9 +216,10 @@ fun IbudaoaApp(
     LaunchedEffect(state.runNotificationEntry) {
         if(state.runNotificationEntry>0)destination=Destination.RUN
     }
+    val accountReadReady = WarmupPolicy.accountReadReady(state)
     val warmupReason = WarmupPolicy.reason(state)
-    LaunchedEffect(warmupReason, foreground, state.accountSession.phase, showWarmup, roads) {
-        if (roads != null && foreground && warmupReason != null && handledWarmupReason != warmupReason.name) {
+    LaunchedEffect(warmupReason, foreground, state.accountSession.phase, showWarmup, roads, showSettingsMapKey) {
+        if (roads != null && foreground && !showSettingsMapKey && warmupReason != null && handledWarmupReason != warmupReason.name) {
             handledWarmupReason = warmupReason.name
             finishAfterLocation = warmupReason == WarmupReason.LOCATION && roads?.ready == true
             showWarmup = true
@@ -222,27 +230,28 @@ fun IbudaoaApp(
     var attemptedRoadScope by rememberSaveable { mutableStateOf<String?>(null) }
     val roadScopeKey = "${state.connectionEpoch}:${state.config.hashCode()}"
     val automaticStep = PreparationStepResolver.next(state.capturedConfig && !WarmupPolicy.needsLogin(state), state.captureRevision,
-        DiagnosticStore.CURRENT_CAPTURE_REVISION, state.capture.active, BuildConfig.MAP_KEY_CONFIGURED,
+        DiagnosticStore.CURRENT_CAPTURE_REVISION, state.capture.active, state.mapKeyAvailable,
         state.mapConsent, roads?.report?.phase, state.busy,
         roads?.report?.reviewRevision ?: io.github.ibudaoa.roads.RoadBatchReport.CURRENT_REVIEW_REVISION,
         roads?.ready == true, state.locationGranted)
     LaunchedEffect(showWarmup, foreground, state.loaded, state.capture.active, state.capturedConfig, state.captureRevision,
-        state.busy, state.mapConsent, state.locationGranted, state.locationStartupPending, state.roadReport, state.certificateSetup, state.preparationError,
-        state.preparationCompleted, state.accountStorageLoaded, state.accountSession.phase, roads, batteryPassed) {
-        if (showWarmup && state.loaded && !state.locationStartupPending && foreground && !state.busy && !state.capture.active && state.capture.phase != CapturePhase.ERROR &&
+        state.busy, state.mapKeyAvailable, state.mapConsent, state.locationGranted, state.locationStartupPending, state.roadReport, state.certificateSetup, state.preparationError,
+        state.preparationCompleted, state.accountStorageLoaded, accountReadReady, state.accountSession.phase, roads, batteryPassed) {
+        if (showWarmup && accountReadReady && state.loaded && !state.locationStartupPending && foreground && !state.busy && !state.capture.active && state.capture.phase != CapturePhase.ERROR &&
             state.capturedConfig && state.captureRevision == DiagnosticStore.CURRENT_CAPTURE_REVISION &&
             !needsCertificateSetup(state.certificateSetup, state.capturedConfig, state.certificateTrusted, false) &&
-            automaticStep == PreparationStep.ENABLE_LOCATION) {
+            (automaticStep == PreparationStep.ENABLE_LOCATION ||
+                automaticStep == PreparationStep.MAP_UNAVAILABLE && (!state.locationGranted || !state.mapConsent))) {
             if (state.locationGranted) {
                 if (!state.mapConsent) onMapConsent(true)
             } else if (!attemptedLocation) {
                 attemptedLocation = true
                 if (locationPermission.canRequestAutomatically) locationPermission.request()
             }
-        } else if (roads != null && (showWarmup || state.preparationCompleted) && WarmupPolicy.ready(state) && foreground && state.locationGranted && state.mapConsent &&
+        } else if (accountReadReady && roads != null && (showWarmup || state.preparationCompleted) && WarmupPolicy.ready(state) && foreground && state.locationGranted && state.mapConsent &&
             !state.busy && !state.capture.active && state.capture.phase != CapturePhase.ERROR &&
             !needsCertificateSetup(state.certificateSetup, state.capturedConfig, state.certificateTrusted, false)) {
-            if (finishAfterLocation && roads.ready && batteryPassed) {
+            if (finishAfterLocation && state.mapKeyAvailable && roads.ready && batteryPassed) {
                 finishAfterLocation = false
                 showWarmup = false
             } else if (automaticStep == PreparationStep.CHECK_ROADS && (!showWarmup || batteryPassed) && !WarmupPolicy.needsLogin(state) && attemptedRoadScope != roadScopeKey && state.preparationError == null &&
@@ -303,6 +312,7 @@ fun IbudaoaApp(
                     onConnect = { showWarmup = true; onReconnect() },
                     onMessage = onMessage,
                     onCheckUpdates=onCheckUpdates, onDiagnosticMode=onDiagnosticMode,
+                    onConfigureMapKey = { showSettingsMapKey = true },
                 )
             }
         }
@@ -408,6 +418,8 @@ fun IbudaoaApp(
             state = state,
             batterySkipped = skippedBattery,
             onSkipBattery = { skippedBattery = true },
+            onSaveMapKey = onSaveMapKey,
+            foreground = foreground,
             onContinue = {
                 if (needsCertificateSetup(state.certificateSetup, state.capturedConfig, state.certificateTrusted, state.capture.active)) {
                     onCertificateSettings()
@@ -417,7 +429,12 @@ fun IbudaoaApp(
                     onReconnect()
                     return@WarmupDialog
                 }
-                if (!WarmupPolicy.needsLogin(state) && state.locationGranted && state.mapConsent && roads?.ready == true && !state.busy && !state.capture.active && state.capture.phase != CapturePhase.ERROR &&
+                if (state.capturedConfig && state.captureRevision == DiagnosticStore.CURRENT_CAPTURE_REVISION &&
+                    !state.capture.active && state.capture.phase != CapturePhase.ERROR && !accountReadReady) {
+                    if (state.accountSession.available) onVerifyAccount() else onReconnect()
+                    return@WarmupDialog
+                }
+                if (!WarmupPolicy.needsLogin(state) && state.mapKeyAvailable && state.locationGranted && state.mapConsent && roads?.ready == true && !state.busy && !state.capture.active && state.capture.phase != CapturePhase.ERROR &&
                     state.capturedConfig && state.captureRevision == DiagnosticStore.CURRENT_CAPTURE_REVISION) {
                     showWarmup = false
                 } else if (!WarmupPolicy.needsLogin(state) && state.capturedConfig && !state.capture.active && (!state.locationGranted || !state.mapConsent) &&
@@ -431,6 +448,9 @@ fun IbudaoaApp(
             },
             onDismiss = { onCancelCapture(); showWarmup = false },
         )
+    }
+    if (showSettingsMapKey) {
+        MapKeyDialog(onClose = { showSettingsMapKey = false }, onSave = onSaveMapKey)
     }
     if (showSummary) {
         val config = state.config
@@ -585,7 +605,7 @@ internal fun MapPage(
             automaticDisplay=runningPage && state.automaticRun.phase!=io.github.ibudaoa.running.AutomaticRunPhase.IDLE,
             automaticPosition=state.automaticPosition.takeIf { runningPage },
             showMapInfo = !runningPage, showDiagnostics = state.diagnosticMode)
-        if (BuildConfig.MAP_KEY_CONFIGURED && state.mapConsent && state.config != null) {
+        if (state.mapKeyAvailable && state.mapConsent && state.config != null) {
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
                 colors.background.copy(alpha = 0.80f), colors.background.copy(alpha = 0.15f),
                 colors.background.copy(alpha = 0.0f), colors.background.copy(alpha = 0.0f),
@@ -674,14 +694,14 @@ internal fun MapPage(
                     Text(if (state.capturedConfig) "官方配置已采集 · 待核对" else if (state.config == null) "尚未连接官方账号" else "诊断配置 · 未经平台验证",
                         style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 }
-                if (!BuildConfig.MAP_KEY_CONFIGURED || !state.mapConsent || state.config == null) {
+                if (!state.mapKeyAvailable || !state.mapConsent || state.config == null) {
                     Spacer(Modifier.height(64.dp))
                     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Default.Map, null, Modifier.size(56.dp), tint = colors.primary.copy(alpha = 0.5f))
                         Spacer(Modifier.height(16.dp))
-                        Text(if (!BuildConfig.MAP_KEY_CONFIGURED) "地图服务待配置" else "地图尚未启用", style = MaterialTheme.typography.titleMedium, color = colors.onSurfaceVariant)
+                        Text(if (!state.mapKeyAvailable) "地图服务待配置" else "地图尚未启用", style = MaterialTheme.typography.titleMedium, color = colors.onSurfaceVariant)
                         Spacer(Modifier.height(8.dp))
-                        Text(if (!BuildConfig.MAP_KEY_CONFIGURED) "完成地图配置后显示校园地图" else "通过运行准备启用学校地图", textAlign = TextAlign.Center,
+                        Text(if (!state.mapKeyAvailable) "完成地图配置后显示校园地图" else "通过运行准备启用学校地图", textAlign = TextAlign.Center,
                             style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                     }
                 }
@@ -691,7 +711,7 @@ internal fun MapPage(
                 CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).padding(12.dp).size(24.dp))
             }
             if (runningPage) {
-                val ready=state.capturedConfig && state.mapConsent && state.roadGraph!=null && !state.capture.active
+                val ready=state.capturedConfig && state.mapKeyAvailable && state.mapConsent && state.roadGraph!=null && !state.capture.active
                 val planned=state.runningPlanSummary.phase==io.github.ibudaoa.running.RunningPlanPhase.PLANNED
                 val auto=state.automaticRun
                 val active=auto.phase!=io.github.ibudaoa.running.AutomaticRunPhase.IDLE
@@ -775,7 +795,7 @@ internal fun MapPage(
                         verifying -> ({})
                         auto.phase==io.github.ibudaoa.running.AutomaticRunPhase.FAILED && !auto.platformStarted -> onPrepareRunningPlan
                         active || planned -> onAutomaticAction
-                        needsLogin || needsConfig -> onWarmup
+                        needsLogin || needsConfig || !state.mapKeyAvailable -> onWarmup
                         blocked || ready -> onPrepareRunningPlan
                         else -> onWarmup
                     },
@@ -791,6 +811,7 @@ internal fun MapPage(
                         planned -> "开始自动运行"
                         needsLogin -> "重新登录"
                         needsConfig -> "更新学校配置"
+                        !state.mapKeyAvailable -> "配置高德 Key"
                         waitingLocation -> "重新获取定位"
                         blocked -> "重新生成计划"
                         locating -> "等待定位"
@@ -815,7 +836,7 @@ private fun Metric(label: String, value: String, modifier: Modifier = Modifier) 
 }
 
 @Composable
-internal fun SettingsPage(state: AppState, onExit: () -> Unit, onConnect: () -> Unit, onMessage: (String) -> Unit, onCheckUpdates: () -> Unit, onDiagnosticMode: (Boolean) -> Unit) {
+internal fun SettingsPage(state: AppState, onExit: () -> Unit, onConnect: () -> Unit, onMessage: (String) -> Unit, onCheckUpdates: () -> Unit, onDiagnosticMode: (Boolean) -> Unit, onConfigureMapKey: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -856,35 +877,53 @@ internal fun SettingsPage(state: AppState, onExit: () -> Unit, onConnect: () -> 
                 }
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text("调试模式")
-        }
-        androidx.compose.material3.Switch(checked=state.diagnosticMode, onCheckedChange=onDiagnosticMode,
-            enabled=!state.busy && !state.automaticRun.blocksExternalUi)
-    }
-    val repository=io.github.ibudaoa.updates.ReleaseRepository.parse(BuildConfig.REPOSITORY_URL)
+        val repository=io.github.ibudaoa.updates.ReleaseRepository.parse(BuildConfig.REPOSITORY_URL)
         val uriHandler=LocalUriHandler.current
         val inspecting = LocalInspectionMode.current
         fun openPage(url:String) {
             if (inspecting || state.automaticRun.blocksExternalUi) return
             runCatching { uriHandler.openUri(url) }.onFailure { onMessage("无法打开页面，请检查浏览器。") }
         }
-        ToolCard("GitHub 仓库", repository?.let { "${it.owner}/${it.name}" } ?: "仓库地址待配置", Icons.Default.Code, Icons.AutoMirrored.Filled.OpenInNew,
-            enabled = !state.automaticRun.blocksExternalUi) {
-            if(repository!=null)openPage(repository.url) else onMessage("项目仓库尚未配置，当前没有可打开的仓库链接。")
-        }
         val update=state.updateCheck
         var showUpdate by rememberSaveable { mutableStateOf(false) }
         LaunchedEffect(update) { showUpdate=update.phase==io.github.ibudaoa.updates.UpdatePhase.AVAILABLE }
         if(showUpdate)AlertDialog(onDismissRequest={ showUpdate=false },
             title={ Text("发现新版本") },
-            text={ Text("发现新版本 ${update.version}，当前版本 ${BuildConfig.VERSION_NAME}。请在电脑上重新运行安装向导，编译并安装新版。") },
-            confirmButton={ TextButton(onClick={ showUpdate=false }) { Text("知道了") } })
+            text={ Text("发现新版本 ${update.version}，当前版本 ${BuildConfig.VERSION_NAME}。请在发行页下载新版 APK。") },
+            confirmButton = {
+                val page = update.version?.let { repository?.releasePage(it) }
+                TextButton(enabled = page != null, onClick = { page?.let(::openPage); showUpdate = false }) {
+                    Text("打开发行版")
+                }
+            },
+            dismissButton = { TextButton(onClick = { showUpdate = false }) { Text("关闭") } })
         ToolCard("检查更新", "当前版本 ${BuildConfig.VERSION_NAME} · ${update.label}", Icons.Default.Refresh, Icons.Default.Refresh,
             enabled = !state.automaticRun.blocksExternalUi && update.phase!=io.github.ibudaoa.updates.UpdatePhase.CHECKING) {
             onCheckUpdates()
         }
+        ToolCard("高德地图", state.mapKeyStatus.label, Icons.Default.Map, Icons.Default.Edit,
+            enabled = !state.busy && !state.capture.active && !state.automaticRun.blocksExternalUi &&
+                state.mapKeyStatus != MapKeyStatus.LOADING, onClick = onConfigureMapKey)
+        ToolCard("GitHub 仓库", repository?.let { "${it.owner}/${it.name}" } ?: "仓库地址待配置", Icons.Default.Code, Icons.AutoMirrored.Filled.OpenInNew,
+            enabled = !state.automaticRun.blocksExternalUi) {
+            if(repository!=null)openPage(repository.url) else onMessage("项目仓库尚未配置，当前没有可打开的仓库链接。")
+        }
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer)) {
+            Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Icon(Icons.Default.Settings, null, Modifier.size(28.dp))
+                Text("调试模式", modifier = Modifier.weight(1f),
+                    fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+                androidx.compose.material3.Switch(
+                    checked = state.diagnosticMode,
+                    onCheckedChange = onDiagnosticMode,
+                    enabled = !state.busy && !state.automaticRun.blocksExternalUi,
+                    modifier = Modifier.semantics { contentDescription = "调试模式" },
+                )
+            }
+        }
+
     }
 }
 
@@ -906,7 +945,8 @@ private fun ToolCard(title: String, subtitle: String, icon: ImageVector, trailin
 
 @Composable
 internal fun WarmupDialog(state: AppState, onContinue: () -> Unit, onDismiss: () -> Unit,
-    batterySkipped: Boolean = false, onSkipBattery: () -> Unit = {}) {
+    batterySkipped: Boolean = false, onSkipBattery: () -> Unit = {},
+    onSaveMapKey: (String, (Boolean) -> Unit) -> Unit, foreground: Boolean) {
     val preparation = rememberRoadPreparation(state)
     val setup = state.certificateSetup
     val certificateStep = needsCertificateSetup(setup, state.capturedConfig, state.certificateTrusted, state.capture.active)
@@ -931,11 +971,20 @@ internal fun WarmupDialog(state: AppState, onContinue: () -> Unit, onDismiss: ()
     val capture = state.capture
     val roads = preparation?.report
     val needsCapture = WarmupPolicy.needsLogin(state) || !state.capturedConfig || state.captureRevision != DiagnosticStore.CURRENT_CAPTURE_REVISION
-    val accountReady = !certificateStep && !capture.active && !needsCapture && capture.phase != CapturePhase.ERROR
+    val awaitingAccount = !certificateStep && !capture.active && !needsCapture &&
+        capture.phase != CapturePhase.ERROR && !WarmupPolicy.accountReadReady(state)
+    val accountBusy = state.accountSession.phase in setOf(AccountSessionPhase.CONNECTING, AccountSessionPhase.CHECKING)
+    val accountReady = !certificateStep && !capture.active && !needsCapture &&
+        capture.phase != CapturePhase.ERROR && !awaitingAccount
     val locationStep = accountReady && (!state.locationGranted || !state.mapConsent)
     val batteryStep = accountReady && !locationStep && !state.batteryUnrestricted && !batterySkipped
     val roadStep = accountReady && !locationStep && !batteryStep
-    val ready = roadStep && preparation?.ready == true && !state.busy
+    val mapKeyAction = roadStep && (!state.mapKeyAvailable ||
+        state.roadProviderFailure == RoadLinkFailure.AUTHORIZATION)
+    val canShowMapKey = roadStep && foreground && !state.automaticRun.blocksExternalUi &&
+        state.mapKeyStatus != MapKeyStatus.LOADING
+    val canConfigureMap = canShowMapKey && !state.busy
+    val ready = roadStep && !mapKeyAction && preparation?.ready == true && !state.busy
     val failed = roadStep && !state.busy && (state.preparationError != null ||
         roads?.phase in setOf(RoadBatchPhase.FAILED, RoadBatchPhase.INTERRUPTED, RoadBatchPhase.COMPLETE) && !ready)
     val current = when { certificateStep -> 0; !accountReady -> 1; locationStep -> 2; batteryStep -> 3; ready -> 5; else -> 4 }
@@ -948,7 +997,12 @@ internal fun WarmupDialog(state: AppState, onContinue: () -> Unit, onDismiss: ()
         }
         capture.phase == CapturePhase.FINALIZING -> capture.message
         capture.phase == CapturePhase.ERROR && !roadStep -> capture.message
-        !BuildConfig.MAP_KEY_CONFIGURED && roadStep -> "地图服务尚未配置，暂时无法核对道路。"
+        awaitingAccount -> state.accountSession.label
+        mapKeyAction && !state.mapKeyAvailable -> state.mapKeyStatus.label
+        mapKeyAction -> if (state.mapKeyStatus == MapKeyStatus.RESTART_REQUIRED) state.mapKeyStatus.label
+            else "高德鉴权失败，请检查 Key、包名和签名 SHA-1。"
+        roadStep && state.roadProviderFailure == RoadLinkFailure.QUOTA -> "高德配额不足，请稍后重试。"
+        roadStep && state.roadProviderFailure == RoadLinkFailure.NETWORK -> "无法连接高德，请检查网络后重试。"
         batteryStep -> "省电策略设置为无限制后才可以后台运行"
         locationStep -> "开启定位"
         WarmupPolicy.needsLogin(state) -> "登录已失效，请重新登录"
@@ -966,6 +1020,12 @@ internal fun WarmupDialog(state: AppState, onContinue: () -> Unit, onDismiss: ()
         }
         locationStep -> "开启定位"
         WarmupPolicy.needsLogin(state) -> "重新登录"
+        awaitingAccount -> when {
+            accountBusy -> "正在读取账号…"
+            state.accountSession.available -> "读取账号信息"
+            else -> "连接账号"
+        }
+        mapKeyAction -> "配置高德 Key"
         failed -> "重试"
         roadStep -> "完成"
         capture.phase == CapturePhase.FINALIZING -> "正在保存…"
@@ -974,9 +1034,10 @@ internal fun WarmupDialog(state: AppState, onContinue: () -> Unit, onDismiss: ()
         capture.phase == CapturePhase.ERROR -> "重试"
         else -> "继续"
     }
-    val enabled = !certificateReadLocked && !state.busy && capture.phase !in setOf(CapturePhase.STARTING, CapturePhase.FINALIZING) &&
+    val enabled = !certificateReadLocked && !state.busy && !(awaitingAccount && accountBusy) && capture.phase !in setOf(CapturePhase.STARTING, CapturePhase.FINALIZING) &&
         setup !in setOf(CertificateSetupPhase.CHECKING, CertificateSetupPhase.SAVING) &&
-        (!roadStep || preparation != null && (ready || failed))
+        (!roadStep || if (mapKeyAction) canConfigureMap else preparation != null && (ready || failed))
+    var showMapKey by remember(canShowMapKey) { mutableStateOf(false) }
     val content: @Composable () -> Unit = {
         Surface(Modifier.padding(horizontal = 16.dp, vertical = 24.dp).widthIn(max = 560.dp)
             .fillMaxWidth().fillMaxHeight(0.78f), shape = RoundedCornerShape(28.dp),
@@ -1015,7 +1076,7 @@ internal fun WarmupDialog(state: AppState, onContinue: () -> Unit, onDismiss: ()
                         }
                     } else {
                         Text(heading, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        if (roadStep) {
+                        if (roadStep && !mapKeyAction) {
                             Spacer(Modifier.height(16.dp))
                             val total = roads?.plannedLinks ?: 0
                             if (ready || total > 0) {
@@ -1038,10 +1099,16 @@ internal fun WarmupDialog(state: AppState, onContinue: () -> Unit, onDismiss: ()
                         Button(onClick = { io.github.ibudaoa.running.BackgroundPolicy.openSettings(context) },
                             modifier = Modifier.weight(1f).heightIn(min = 56.dp)) { Text("去设置") }
                     }
-                } else Button(onClick = onContinue, enabled = enabled,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp), shape = RoundedCornerShape(28.dp)) {
-                    Text(if (certificateReadLocked) "去设置($certificateReadSeconds)" else button,
-                        style = MaterialTheme.typography.titleLarge)
+                } else {
+                    Button(
+                        onClick = { if (mapKeyAction) showMapKey = true else onContinue() },
+                        enabled = enabled,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                        shape = RoundedCornerShape(28.dp),
+                    ) {
+                        Text(if (certificateReadLocked) "去设置($certificateReadSeconds)" else button,
+                            style = MaterialTheme.typography.titleLarge)
+                    }
                 }
             }
         }
@@ -1049,6 +1116,9 @@ internal fun WarmupDialog(state: AppState, onContinue: () -> Unit, onDismiss: ()
     // Layoutlib renders the same card inline; the device retains its modal window.
     if (LocalInspectionMode.current) content()
     else Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false), content = content)
+    if (canShowMapKey && showMapKey) {
+        MapKeyDialog(onClose = { showMapKey = false }, onSave = onSaveMapKey)
+    }
 }
 
 private fun formatRuleTime(seconds: Int): String = if (seconds % 60 == 0)

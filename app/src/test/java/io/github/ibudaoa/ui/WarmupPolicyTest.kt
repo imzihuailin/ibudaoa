@@ -8,8 +8,32 @@ import org.junit.Test
 class WarmupPolicyTest {
     private val configured = AppState(loaded = true, accountStorageLoaded = true,
         locationStartupPending = false, preparationCompleted = true, capturedConfig = true,
-        locationGranted = true, mapConsent = true,
+        locationGranted = true, mapConsent = true, mapKeyAvailable = true,
         accountSession = AccountSessionSnapshot(phase = AccountSessionPhase.RESTORED, credentialsPersisted = true))
+
+    @Test fun `map key setup waits for a successful current account read`() {
+        val accepted = AccountReadResult(AccountReadOutcome.PASSED)
+        val failed = AccountReadResult(AccountReadOutcome.NETWORK_ERROR)
+        for (account in listOf(
+            AccountSessionSnapshot(),
+            AccountSessionSnapshot(phase = AccountSessionPhase.RESTORED),
+            AccountSessionSnapshot(phase = AccountSessionPhase.CHECKING, acquisition = accepted),
+            AccountSessionSnapshot(phase = AccountSessionPhase.READY, credentialsPersisted = true),
+            AccountSessionSnapshot(phase = AccountSessionPhase.RETRYABLE, acquisition = accepted, lastRead = failed),
+        )) {
+            assertFalse(WarmupPolicy.accountReadReady(configured.copy(accountSession = account)))
+        }
+        val ready = AccountSessionSnapshot(phase = AccountSessionPhase.READY, acquisition = accepted)
+        assertTrue(WarmupPolicy.accountReadReady(configured.copy(accountSession = ready)))
+        assertTrue(WarmupPolicy.accountReadReady(configured.copy(accountSession = ready.copy(acquisition = null, lastRead = accepted))))
+        assertFalse(WarmupPolicy.accountReadReady(configured.copy(accountSession = ready.copy(lastRead = failed))))
+    }
+
+    @Test fun `completed warmup asks for a missing map key`() {
+        val state = configured.copy(mapKeyAvailable = false)
+        assertEquals(WarmupReason.MAP_KEY, WarmupPolicy.reason(state))
+        assertFalse(WarmupPolicy.recovered(state))
+    }
 
     @Test fun `loading orders cannot flash setup or login dialogs`() {
         for (state in listOf(AppState(), configured.copy(loaded = false),

@@ -49,7 +49,6 @@ import io.github.ibudaoa.roads.ObservedRoadEdge
 import io.github.ibudaoa.roads.RoadGap
 import io.github.ibudaoa.roads.RoadEvidenceSnapshot
 import io.github.ibudaoa.roads.FixedPointRoute
-import io.github.ibudaoa.BuildConfig
 import io.github.ibudaoa.diagnostics.DiagnosticConfig
 import io.github.ibudaoa.domain.ConfigurationReviewer
 import kotlinx.coroutines.delay
@@ -60,7 +59,8 @@ fun CampusMap(config: DiagnosticConfig?, consent: Boolean, active: Boolean, road
     selectedIds: List<String> = emptyList(), automaticDisplay:Boolean=false,
     automaticPosition:io.github.ibudaoa.domain.CampusCoordinate?=null,
     showMapInfo: Boolean = true, showDiagnostics: Boolean = false) {
-    if (!BuildConfig.MAP_KEY_CONFIGURED || !consent || config == null) return
+    if (!consent || config == null) return
+    val apiKey = MapKeys.current() ?: return
     val location=LocalForegroundLocation.current
     val context = LocalContext.current
     val darkTheme = isSystemInDarkTheme()
@@ -76,6 +76,7 @@ fun CampusMap(config: DiagnosticConfig?, consent: Boolean, active: Boolean, road
         else try {
             MapsInitializer.updatePrivacyShow(context, true, true)
             MapsInitializer.updatePrivacyAgree(context, true)
+            MapsInitializer.setApiKey(apiKey)
             MapHost(context, config, darkTheme)
         } catch (_: Exception) { null } catch (_: LinkageError) { null }
     }

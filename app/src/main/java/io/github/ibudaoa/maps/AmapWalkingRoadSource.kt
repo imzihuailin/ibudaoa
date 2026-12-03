@@ -9,7 +9,6 @@ import com.amap.api.services.core.AMapException
 import com.amap.api.services.core.LatLonPoint
 import com.amap.api.services.core.ServiceSettings
 import com.amap.api.services.route.*
-import io.github.ibudaoa.BuildConfig
 import io.github.ibudaoa.domain.CampusCoordinate
 import io.github.ibudaoa.roads.CandidateRoadRequest
 import io.github.ibudaoa.roads.RoadGap
@@ -41,7 +40,8 @@ class AmapWalkingRoadSource(private val context: Context) {
 
     private suspend fun search(from: CampusCoordinate, to: CampusCoordinate, consent: Boolean, lifecycle: Lifecycle): List<WalkingLeg> =
         withContext(Dispatchers.Main.immediate) {
-            if (!BuildConfig.MAP_KEY_CONFIGURED || !consent) throw RoadProbeException(RoadProbeFailure.NOT_ENABLED)
+            val apiKey = MapKeys.current()
+            if (apiKey == null || !consent) throw RoadProbeException(RoadProbeFailure.NOT_ENABLED)
             if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
                 throw RoadProbeException(RoadProbeFailure.NOT_FOREGROUND)
             withTimeout(15_000) {
@@ -73,7 +73,10 @@ class AmapWalkingRoadSource(private val context: Context) {
                         }.also(lifecycle::addObserver)
                         ServiceSettings.updatePrivacyShow(context, true, true)
                         ServiceSettings.updatePrivacyAgree(context, true)
-                        ServiceSettings.getInstance().protocol = ServiceSettings.HTTPS
+                        ServiceSettings.getInstance().apply {
+                            setApiKey(apiKey)
+                            protocol = ServiceSettings.HTTPS
+                        }
                         val client = RouteSearchV2(context.applicationContext)
                         search = client
                         run {

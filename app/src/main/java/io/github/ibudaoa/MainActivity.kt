@@ -152,7 +152,7 @@ class MainActivity : ComponentActivity() {
                     ::requestLocationPermission)) {
                 IbudaoaTheme {
                     io.github.ibudaoa.maps.ForegroundLocationProvider(
-                        enabled=BuildConfig.MAP_KEY_CONFIGURED && state.mapConsent && state.config!=null,
+                        enabled=state.mapKeyAvailable && state.mapConsent && state.config!=null,
                         permissionRevision=locationRevision,onFix=model::updateDisplayFix,onDiagnostics=model::updateLocationDiagnostics,
                     ) {
                         IbudaoaApp(
@@ -169,6 +169,7 @@ class MainActivity : ComponentActivity() {
                             onMapConsent = model::setMapConsent,
                             onLocationStartupHandled = model::acknowledgeLocationStartup,
                             onReconnect = model::reconnectAccount,
+                            onVerifyAccount = model::verifyAccountSession,
                             onCheckRoadGaps = { model.checkRoadGaps(lifecycle) },
                             onSetManualGap = model::setManualGap,
                             onSetReviewedDirection = model::setReviewedDirection,
@@ -184,6 +185,7 @@ class MainActivity : ComponentActivity() {
                             onArchiveConfirmedAutomatic = model::archiveConfirmedAutomatic,
                             onDiscardUnconfirmedAutomatic = model::discardUnconfirmedAutomatic,
                             onCheckUpdates = model::checkUpdates,
+                            onSaveMapKey = model::saveMapKey,
                             onCancelCapture = {
                                 model.cancelCapture()
                                 CaptureVpnService.stopOwned(this)

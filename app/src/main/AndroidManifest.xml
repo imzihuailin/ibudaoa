@@ -26,7 +26,6 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Ibudaoa"
         android:usesCleartextTraffic="false">
-        <meta-data android:name="com.amap.api.v2.apikey" android:value="${amapAndroidKey}" />
         <service android:name="com.amap.api.location.APSService" android:exported="false" />
         <service
             android:name=".capture.CaptureVpnService"
