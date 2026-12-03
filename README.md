@@ -20,7 +20,7 @@
 - 安装在本机生成的 CA 证书（用于读取账号信息，私钥保存在本地）
 
 ## 安装
-下载最新发行版
+[下载最新发行版](https://github.com/imzihuailin/ibudaoa/releases/latest)
 
 ## 手动源码构建（开发者）
 
