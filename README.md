@@ -1,4 +1,4 @@
-# ibudaoa 我步道啊
+# ibudaoa
 
 一个自动生成校园跑记录的 APP
 
@@ -11,58 +11,16 @@
 </table>
 
 ## 功能
-- 通过安装自己生成的 CA 证书允许应用读取步道乐跑的账号信息和跑区信息，自动定位当前跑区，模拟跑步轨迹
+- 一键刷跑
+- 自动规划路径
+- 可切后台、熄屏
 
 ## 要求
-- 需要使用自己的高德地图 SDK Key
+- 需要准备自己的高德地图 SDK Key
+- 安装在本机生成的 CA 证书（用于读取账号信息，私钥保存在本地）
 
 ## 安装
-
-- 下载安装向导，根据向导引导制作 APK 安装包
-
-[下载安装向导（Windows .exe）](https://github.com/imzihuailin/ibudaoa/releases/download/installer-v1/ibudaoa-setup.exe)
-
-## 终端安装命令
-
-**Windows**
-
-```powershell
-& { $p = Join-Path ([IO.Path]::GetTempPath()) ('ibudaoa-' + [guid]::NewGuid() + '.ps1'); $u = 'https://raw.githubusercontent.com/imzihuailin/ibudaoa/HEAD/scripts/oneclick.ps1'; $ok = $false; try { foreach ($prefix in @('https://ghfast.top/', 'https://gh-proxy.org/', '')) { try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 ($prefix + $u) -OutFile $p -ErrorAction Stop; $text = [IO.File]::ReadAllText($p); if ($text -notmatch '^\s*param\(' -or !$text.Contains('ibudaoa-oneclick-v1')) { throw '入口内容无效' }; $ok = $true; break } catch { Write-Host '当前入口不可用，尝试下一个来源。' } }; if (!$ok) { throw '所有入口下载来源均失败。' }; powershell -NoProfile -ExecutionPolicy Bypass -File $p build } finally { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue } }
-```
-
-**Linux**
-
-```sh
-bash -c 'set -e; p=$(mktemp); trap '\''rm -f "$p"'\'' EXIT; u=https://raw.githubusercontent.com/imzihuailin/ibudaoa/HEAD/scripts/oneclick.sh; ok=false; for prefix in https://ghfast.top/ https://gh-proxy.org/ ""; do if curl -fL --retry 1 --connect-timeout 15 --max-time 60 "$prefix$u" -o "$p" && [ "$(head -n 1 "$p")" = "#!/usr/bin/env bash" ] && grep -q ibudaoa-oneclick-v1 "$p"; then ok=true; break; fi; done; [ "$ok" = true ] || { echo 所有入口下载来源均失败 >&2; exit 1; }; bash "$p" build'
-```
-
-脚本展示包名和 SHA-1 后，去[高德控制台](https://console.amap.com/dev/key/app)，添加 Key 将 SHA-1 填入发布安全码SHA1 ，并提交创建 Key （其他的按图片里填），在终端按回车继续。
-<img width="1890" height="1137" alt="image" src="https://github.com/user-attachments/assets/c4c011bb-ae4b-4bd8-be31-c43929347c40" />
-
-
-### 文件位置
-
-| 内容        | Windows                         | Linux                           |
-| --------- | ------------------------------- | ------------------------------- |
-| Key、签名和配置 | `%LOCALAPPDATA%\ibudaoa\config` | `~/.local/share/ibudaoa/config` |
-| 源码和编译产物   | `%LOCALAPPDATA%\ibudaoa\work`   | `~/.cache/ibudaoa/work`         |
-| 工具和下载缓存   | `%LOCALAPPDATA%\ibudaoa\tools`  | `~/.cache/ibudaoa/tools`        |
-| Gradle 缓存 | `%LOCALAPPDATA%\ibudaoa\gradle` | `~/.cache/ibudaoa/gradle`       |
-
-### 卸载
-
-Windows PowerShell：
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\ibudaoa\uninstall.ps1" uninstall
-```
-
-Linux：
-
-```sh
-bash "$HOME/.cache/ibudaoa/uninstall.sh" uninstall
-```
-
+[下载最新发行版](https://github.com/imzihuailin/ibudaoa/releases/latest)
 
 ## 手动源码构建（开发者）
 
