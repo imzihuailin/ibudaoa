@@ -1170,7 +1170,7 @@ internal fun WarmupDialog(state: AppState, onContinue: () -> Unit, onDismiss: ()
                         if (name != "ibudaoa-连接证书.cer.crt") Text("实际文件名：$name")
                     } else if (!certificateStep && capture.phase != CapturePhase.ERROR &&
                         (capture.active || needsCapture) && capture.phase != CapturePhase.FINALIZING) {
-                        Text("1.允许临时VPN\n\n2.在乐跑界面（就是那个大鸟的界面）停几秒\n\n3.等待自动跳转回来",
+                        Text("1.允许临时VPN\n\n2.在乐跑界面（就是那个大鸟的界面）停几秒\n\n3.等通知显示已完成，点击通知信息返回",
                             style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     } else if (locationStep) {
                         Text("开启定位", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
