@@ -26,14 +26,8 @@ import io.github.ibudaoa.ui.IbudaoaTheme
 
 class MainActivity : ComponentActivity() {
     private val model: AppViewModel by lazy { io.github.ibudaoa.running.RunRuntime.model(application) }
-    private val importConfig = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let(model::importConfig)
-    }
-    private val exportConfig = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        uri?.let(model::exportConfig)
-    }
-    private val exportConnectionReport = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        uri?.let(model::exportConnectionReport)
+    private val exportFeedback = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        uri?.let(model::exportFeedback)
     }
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         requestVpnConsent()
@@ -92,22 +86,14 @@ class MainActivity : ComponentActivity() {
                             state = state,
                             events = model.events,
                             onDiagnosticMode = model::setDiagnosticMode,
+                            onExportFeedback = { exportFeedback.launch("ibudaoa-feedback-${System.currentTimeMillis()}.json") },
                             onAcknowledgePreparation = { model.continuePreparation(lifecycle) },
                             onCertificateSettings = { model.openCertificateSetup() },
-                            onImport = { importConfig.launch(arrayOf("application/json", "text/plain")) },
-                            onExport = { exportConfig.launch("ibudaoa-diagnostic.json") },
-                            onExportConnectionReport = { exportConnectionReport.launch("ibudaoa-connection-report.json") },
                             onClear = model::clearDiagnostic,
                             onMessage = model::showMessage,
                             onMapConsent = model::setMapConsent,
                             onReconnect = model::reconnectAccount,
                             onVerifyAccount = model::verifyAccountSession,
-                            onCheckRoadGaps = { model.checkRoadGaps(lifecycle) },
-                            onSetManualGap = model::setManualGap,
-                            onSetReviewedDirection = model::setReviewedDirection,
-                            onConfirmAllDirections = model::confirmAllReviewedDirections,
-                            onConfirmAllRoadConnections = model::confirmAllRoadConnectionsAndDirections,
-                            onPrepareLocalPreview = model::prepareLocalPreview,
                             onPrepareRunningPlan = { model.prepareRunningPlan(lifecycle) },
                             onAutomaticAction = { model.automaticAction(lifecycle) },
                             onFinishAutomatic = model::finishAutomatic,

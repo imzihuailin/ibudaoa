@@ -1,31 +1,21 @@
 package io.github.ibudaoa.maps
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.SystemClock
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -51,23 +41,24 @@ import io.github.ibudaoa.roads.RoadEvidenceSnapshot
 import io.github.ibudaoa.roads.FixedPointRoute
 import io.github.ibudaoa.diagnostics.DiagnosticConfig
 import io.github.ibudaoa.domain.ConfigurationReviewer
+import io.github.ibudaoa.diagnostics.FeedbackLog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 
 /** Candidate preview only: it neither selects points nor supplies an executable platform origin. */
 @Composable
 fun CampusMap(config: DiagnosticConfig?, consent: Boolean, active: Boolean, roadEvidence: RoadEvidenceSnapshot?, routeDraft: FixedPointRoute?, modifier: Modifier = Modifier, reviewGap: RoadGap? = null, reviewRoad: ObservedRoadEdge? = null, originProposal: OriginRoadProposal? = null,
-    selectedIds: List<String> = emptyList(), automaticDisplay:Boolean=false,
-    automaticPosition:io.github.ibudaoa.domain.CampusCoordinate?=null,
-    showMapInfo: Boolean = true, showDiagnostics: Boolean = false) {
+    selectedIds: List<String> = emptyList(),
+    automaticPosition:io.github.ibudaoa.domain.CampusCoordinate?=null) {
     if (!consent || config == null) return
     val apiKey = MapKeys.current() ?: return
     val context = LocalContext.current
     val darkTheme = isSystemInDarkTheme()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var attempt by remember { mutableIntStateOf(0) }
-    var loaded by remember(config, attempt) { mutableStateOf(false) }
-    var loadSlow by remember(config, attempt) { mutableStateOf(false) }
-    val host = remember(context, config, attempt) {
+    var loaded by remember(config) { mutableStateOf(false) }
+    var loadSlow by remember(config) { mutableStateOf(false) }
+    val host = remember(context, config) {
         if (Build.SUPPORTED_ABIS.none { it == "arm64-v8a" || it == "armeabi-v7a" }) null
         else try {
             MapsInitializer.updatePrivacyShow(context, true, true)
@@ -81,6 +72,21 @@ fun CampusMap(config: DiagnosticConfig?, consent: Boolean, active: Boolean, road
             host.view.map.setOnMapLoadedListener { loaded = true;host.fitRoute() }
             delay(20_000)
             if (!loaded) loadSlow = true
+        }
+    }
+    LaunchedEffect(host, loaded, loadSlow) {
+        val status = when {
+            host == null -> FeedbackLog.MapStatus.INITIALIZATION_FAILED
+            loaded -> FeedbackLog.MapStatus.LOADED
+            loadSlow -> FeedbackLog.MapStatus.TIMED_OUT
+            else -> FeedbackLog.MapStatus.LOADING
+        }
+        withContext(Dispatchers.IO) {
+            try {
+                FeedbackLog.recordMap(context, status)
+            } catch (_: java.io.IOException) {
+                // Map rendering can continue if private storage is unavailable.
+            }
         }
     }
     DisposableEffect(host, lifecycle) {
@@ -102,25 +108,7 @@ fun CampusMap(config: DiagnosticConfig?, consent: Boolean, active: Boolean, road
             host.setNightMode(darkTheme)
             host.showRoadEvidence(roadEvidence); host.showRouteDraft(routeDraft); host.showReviewGap(reviewGap); host.showReviewRoad(reviewRoad); host.showOriginProposal(originProposal); host.showSelected(selectedIds); host.showAutomatic(automaticPosition)
         }, modifier = Modifier.fillMaxSize())
-        // Normal mode keeps the map free of left-bottom hints; debug mode restores the full panel for diagnosis.
-        if (showDiagnostics) {
-            Column(Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = 175.dp)) {
-                val mapStatus = when {
-                    host == null -> "地图初始化失败或设备架构不支持"
-                    loadSlow && !loaded -> "地图尚未加载，请检查网络和地图授权"
-                    !loaded -> "正在加载学校地图…"
-                    !showMapInfo -> null
-                    else -> when {
-                        automaticDisplay -> "自动执行位置 · 沿本次固定路线推进"
-                        routeDraft != null -> "本次计划路线"
-                        roadEvidence != null -> "道路资料预览 · 本次路线尚未确定"
-                        else -> "官方候选点 · 道路待核对"
-                    }
-                }
-                mapStatus?.let { Text(it, color = MaterialTheme.colorScheme.onBackground, style = MaterialTheme.typography.labelSmall) }
-                if (host == null || loadSlow && !loaded) TextButton(onClick = { attempt++ }) { Text("重试地图") }
-            }
-        }
+
     }
 }
 

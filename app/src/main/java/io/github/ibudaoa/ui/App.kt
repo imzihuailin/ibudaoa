@@ -77,7 +77,6 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalUriHandler
 import io.github.ibudaoa.maps.CampusMap
 import io.github.ibudaoa.maps.MapKeyStatus
-import io.github.ibudaoa.preview.PreviewPhase
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -103,9 +102,7 @@ import io.github.ibudaoa.capture.CapturePurpose
 import io.github.ibudaoa.capture.AccountReadOutcome
 import io.github.ibudaoa.capture.AccountSessionPhase
 import io.github.ibudaoa.BuildConfig
-import io.github.ibudaoa.diagnostics.StageVerification
 import io.github.ibudaoa.domain.ConfigurationReviewer
-import io.github.ibudaoa.domain.CalendarReviewer
 import io.github.ibudaoa.domain.PreparationStep
 import io.github.ibudaoa.domain.PreparationStepResolver
 import io.github.ibudaoa.data.DiagnosticStore
@@ -116,9 +113,7 @@ import io.github.ibudaoa.updates.ReleaseRepository
 import io.github.ibudaoa.updates.ReleaseUpdateClient
 import io.github.ibudaoa.updates.UpdatePhase
 import io.github.ibudaoa.updates.UpdateSource
-import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.Dispatchers
@@ -160,21 +155,12 @@ fun IbudaoaApp(
     events: Flow<String>,
     onAcknowledgePreparation: () -> Unit,
     onCertificateSettings: () -> Unit,
-    onImport: () -> Unit,
-    onExport: () -> Unit,
-    onExportConnectionReport: () -> Unit,
     onClear: () -> Unit,
     onMessage: (String) -> Unit,
     onCancelCapture: () -> Unit,
     onMapConsent: (Boolean) -> Unit,
     onReconnect: () -> Unit,
     onVerifyAccount: () -> Unit,
-    onCheckRoadGaps: () -> Unit,
-    onSetManualGap: (Int, Boolean) -> Unit,
-    onSetReviewedDirection: (Pair<String, String>, Boolean) -> Unit,
-    onConfirmAllDirections: () -> Unit,
-    onConfirmAllRoadConnections: () -> Unit,
-    onPrepareLocalPreview: () -> Unit,
     onPrepareRunningPlan: () -> Unit,
     onAutomaticAction: () -> Unit,
     onFinishAutomatic: () -> Unit,
@@ -187,22 +173,16 @@ fun IbudaoaApp(
     onUpdateNoticeShown: (String) -> Unit,
     onSaveMapKey: (String, (Boolean) -> Unit) -> Unit,
     onDiagnosticMode: (Boolean) -> Unit,
+    onExportFeedback: () -> Unit,
 ) {
     val roads = rememberRoadPreparation(state)
-    var showRoadDirections by rememberSaveable { mutableStateOf(false) }
-    var directionIndex by rememberSaveable { mutableStateOf(0) }
-    var showManualGaps by rememberSaveable { mutableStateOf(false) }
-    var manualIndex by rememberSaveable { mutableStateOf(0) }
     var destination by rememberSaveable { mutableStateOf(Destination.RUN) }
     var showSettingsMapKey by remember(destination) { mutableStateOf(false) }
     var showWarmup by rememberSaveable { mutableStateOf(false) }
     var skippedBattery by remember(showWarmup) { mutableStateOf(false) }
     val batteryPassed = state.batteryUnrestricted || skippedBattery
     var handledWarmupReason by rememberSaveable { mutableStateOf<String?>(null) }
-    var showSummary by rememberSaveable { mutableStateOf(false) }
     var confirmDamagedTask by rememberSaveable { mutableStateOf(false) }
-    var confirmClear by rememberSaveable { mutableStateOf(false) }
-    var showGapCheck by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(events) { events.collect { snackbar.showSnackbar(it) } }
     LaunchedEffect(state.automaticNotice) {
@@ -252,8 +232,8 @@ fun IbudaoaApp(
         !state.automaticRestoring && !state.automaticRun.blocksExternalUi && !state.capture.active &&
         !state.automaticRun.manualConfirmationAvailable &&
         state.automaticRun.verification != AutomaticVerificationState.VERIFYING &&
-        !showWarmup && !showSummary && !confirmDamagedTask && !confirmClear && !showGapCheck &&
-        !showManualGaps && !showRoadDirections && !showSettingsMapKey && !warmupPending
+        !showWarmup && !confirmDamagedTask &&
+        !showSettingsMapKey && !warmupPending
     val context = LocalContext.current
     val inspecting = LocalInspectionMode.current
     LaunchedEffect(updateNotice, canShowUpdateNotice) {
@@ -290,128 +270,24 @@ fun IbudaoaApp(
                     state = state,
                     runningPage = destination == Destination.RUN,
                     onWarmup = { showWarmup = true },
-                    onImport = onImport,
-                    onExport = onExport,
-                    onExportConnectionReport = onExportConnectionReport,
-                    onSummary = { showSummary = true },
-                    onClear = { confirmClear = true },
-                    onCheckRoadGaps = { showGapCheck = true },
-                    onReviewRoadGaps = { manualIndex = 0; showManualGaps = true },
-                    onReviewRoadDirections = { directionIndex = 0; showRoadDirections = true },
-                    onPrepareLocalPreview = onPrepareLocalPreview,
                     onPrepareRunningPlan = onPrepareRunningPlan,
                     onAutomaticAction = { if(state.automaticJournalDamaged) confirmDamagedTask=true else onAutomaticAction() },
                     onFinishAutomatic = onFinishAutomatic,
                     onAutomaticComplete = onAutomaticComplete,
                     onArchiveAutomatic = onArchiveConfirmedAutomatic,
                     onDiscardAutomatic = onDiscardUnconfirmedAutomatic,
-                    mapActive = !showWarmup && !showSummary && !confirmDamagedTask && !confirmClear && !showGapCheck && !showManualGaps && !showRoadDirections && !state.capture.active,
+                    mapActive = !showWarmup && !confirmDamagedTask && !state.capture.active,
                 )
                 Destination.SETTINGS -> SettingsPage(
                     state = state,
                     onExit = { onCancelCapture(); onClear() },
                     onConnect = { showWarmup = true; onReconnect() },
                     onMessage = onMessage,
-                    onCheckUpdates=onCheckUpdates, onDiagnosticMode=onDiagnosticMode,
+                    onCheckUpdates=onCheckUpdates, onDiagnosticMode=onDiagnosticMode, onExportFeedback=onExportFeedback,
                     onConfigureMapKey = { showSettingsMapKey = true },
                 )
             }
         }
-    }
-
-    val reviewedRoads = state.baseRoadGraph?.edges.orEmpty()
-    if (showRoadDirections && reviewedRoads.isNotEmpty() && state.config != null) {
-        val index = directionIndex.coerceIn(0, reviewedRoads.lastIndex)
-        val road = reviewedRoads[index]
-        val pair = road.fromId to road.toId
-        val confirmed = state.reviewedDirections?.reversible?.contains(pair) == true
-        Dialog(onDismissRequest = { showRoadDirections = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                CampusMap(state.config, state.mapConsent, false, state.roadEvidence, null,
-                    modifier = Modifier.fillMaxSize(), reviewRoad = road, showDiagnostics = state.diagnosticMode)
-                Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer) {
-                    Row(Modifier.statusBarsPadding().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("确认往返道路  ${index + 1}/${reviewedRoads.size}", Modifier.weight(1f),
-                            style = MaterialTheme.typography.titleMedium)
-                        TextButton(onClick = { showRoadDirections = false }) { Text("完成") }
-                    }
-                }
-                Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)) {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(if (confirmed) "已确认可以往返" else "尚未确认往返", style = MaterialTheme.typography.titleMedium)
-                        Text("橙色是这一段道路。确认整段都可以双向通过后，可用于往返规划；不确定时请跳过。")
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            TextButton(onClick = { directionIndex = index - 1 }, enabled = index > 0 && !state.busy) { Text("上一条") }
-                            TextButton(onClick = { directionIndex = index + 1 }, enabled = index < reviewedRoads.lastIndex && !state.busy) { Text("下一条") }
-                        }
-                        TextButton(onClick = onConfirmAllDirections, enabled = !state.busy &&
-                            (state.reviewedDirections?.reversible?.size ?: 0) < reviewedRoads.size,
-                            modifier = Modifier.fillMaxWidth()) { Text("全部确认可以往返") }
-                        Button(onClick = { onSetReviewedDirection(pair, !confirmed) }, enabled = !state.busy,
-                            modifier = Modifier.fillMaxWidth()) { Text(if (confirmed) "撤销往返确认" else "确认整段可以往返") }
-                    }
-                }
-            }
-        }
-    } else if (showRoadDirections) {
-        AlertDialog(onDismissRequest = { showRoadDirections = false }, title = { Text("道路资料不可用") },
-            text = { Text("当前没有可确认的连续道路，请返回后检查道路资料。") },
-            confirmButton = { TextButton(onClick = { showRoadDirections = false }) { Text("关闭") } })
-    }
-
-    val reviewPlan = state.gapPlan
-    if (showManualGaps && reviewPlan != null && reviewPlan.gaps.isNotEmpty() && state.config != null) {
-        val index = manualIndex.coerceIn(0, reviewPlan.gaps.lastIndex)
-        val gap = reviewPlan.gaps[index]
-        val confirmed = state.manualGaps?.takeIf { it.evidenceFingerprint == reviewPlan.evidenceFingerprint }
-            ?.indices?.contains(index) == true
-        Dialog(onDismissRequest = { showManualGaps = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                CampusMap(state.config, state.mapConsent, false, state.roadEvidence, null,
-                    modifier = Modifier.fillMaxSize(), reviewGap = gap, showDiagnostics = state.diagnosticMode)
-                Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer) {
-                    Row(Modifier.statusBarsPadding().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("确认道路连接  ${index + 1}/${reviewPlan.gaps.size}", Modifier.weight(1f),
-                            style = MaterialTheme.typography.titleMedium)
-                        TextButton(onClick = { showManualGaps = false }) { Text("完成") }
-                    }
-                }
-                Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)) {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(if (confirmed) "已确认连接" else "尚未确认", style = MaterialTheme.typography.titleMedium)
-                        Text("橙线是待确认的连接，请放大地图查看两侧道路；确认这里确实可以通过后再保存。")
-                        if (state.reviewedDirections?.reversible?.isNotEmpty() == true)
-                            Text("如需修改连接，请先撤销已确认的往返道路。")
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            TextButton(onClick = { manualIndex = index - 1 }, enabled = index > 0 && !state.busy) { Text("上一处") }
-                            TextButton(onClick = { manualIndex = index + 1 }, enabled = index < reviewPlan.gaps.lastIndex && !state.busy) { Text("下一处") }
-                        }
-                        if (reviewPlan.gaps.size == reviewPlan.eligibleGapCount) {
-                            Text("若此前已核对当前全部${reviewPlan.gaps.size}处连接，且道路均可往返，可一次保存全部确认。仅作用于本次显示的道路。")
-                            TextButton(onClick = onConfirmAllRoadConnections, enabled = !state.busy,
-                                modifier = Modifier.fillMaxWidth()) { Text("确认全部连接并可往返") }
-                        }
-                        Button(onClick = { onSetManualGap(index, !confirmed) }, enabled = !state.busy && state.reviewedDirections?.reversible.isNullOrEmpty(),
-                            modifier = Modifier.fillMaxWidth()) { Text(if (confirmed) "撤销确认" else "确认这里可以连接") }
-                    }
-                }
-            }
-        }
-    } else if (showManualGaps) {
-        AlertDialog(onDismissRequest = { showManualGaps = false }, title = { Text("道路资料不可用") },
-            text = { Text("当前没有可确认的道路间隔，请返回后检查道路资料。") },
-            confirmButton = { TextButton(onClick = { showManualGaps = false }) { Text("关闭") } })
-    }
-
-    if (showGapCheck) {
-        AlertDialog(onDismissRequest = { showGapCheck = false },
-            title = { Text("检查道路间隔") },
-            text = { Text("从已保存的校园候选道路中选取最多 24 处间隔，向高德查询连接道路。每次检查最多两分钟，已检查的结果会保存；请保持应用前台。不使用当前位置，也不会开始运动。导出仅含数量。") },
-            confirmButton = { TextButton(onClick = { showGapCheck = false; onCheckRoadGaps() }) { Text("开始检查") } },
-            dismissButton = { TextButton(onClick = { showGapCheck = false }) { Text("取消") } })
     }
 
     if (WarmupPolicy.ready(state) && showWarmup) {
@@ -452,103 +328,7 @@ fun IbudaoaApp(
     if (showSettingsMapKey) {
         MapKeyDialog(onClose = { showSettingsMapKey = false }, onSave = onSaveMapKey)
     }
-    if (showSummary) {
-        val config = state.config
-        val review = remember(config) { config?.let(ConfigurationReviewer::review) }
-        val calendar = remember(config) { config?.let {
-            CalendarReviewer.review(it, Instant.now(), ZoneId.of("Asia/Shanghai"))
-        } }
-        AlertDialog(
-            onDismissRequest = { showSummary = false },
-            title = { Text("诊断配置摘要") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(if (config == null) "尚未取得配置。" else if (state.capturedConfig) "来源：官方响应采集，规则与道路仍待核对" else "来源：本地导入，尚未验证")
-                    if (config != null) {
-                        Text("时段规则：${config.ruleCount} 组\n候选点：${config.candidateCount} 个")
-                        state.routeResult?.let { route ->
-                            when (route) {
-                                is io.github.ibudaoa.roads.RoutePlanResult.Draft -> Text("路线草稿约 ${String.format(Locale.ROOT, "%.2f", route.route.upperDistanceMeters / 1000)} km；" +
-                                    (if (route.route.includesManualRoadConfirmation) "包含手动确认的道路连接；" else "") + "平台状态仍待核对。")
-                                is io.github.ibudaoa.roads.RoutePlanResult.Blocked -> Text(when (route.problem) {
-                                    io.github.ibudaoa.roads.RoutePlanProblem.START_NOT_ON_ROAD -> "当前位置到道路的连接尚未确认。"
-                                    io.github.ibudaoa.roads.RoutePlanProblem.ACTIVE_PLAN_REUSE_REQUIRED -> "已有任务路线需先核对并恢复。"
-                                    io.github.ibudaoa.roads.RoutePlanProblem.NO_OBSERVED_ROUTE -> "现有道路资料尚不能连接本次全部点位。"
-                                    else -> "路线条件尚未全部确认，继续保留本次点位。"
-                                })
-                            }
-                        }
-                        state.roadGraph?.let { graph ->
-                            Text("道路资料：${graph.edges.size} 条连续连接；${graph.unjoinedLegs.size} 条有未解决间隔，${graph.offsetLegs.size} 条道路端点与打卡点中心不同。仅用于规划检查。")
-                            Text("已用现有道路片段或手动确认接通 ${graph.locallyResolvedGaps} 处间隔；其中手动确认 ${graph.manualConfirmationCount} 处。")
-                            if (graph.localResolutionLimited) Text("本地道路分析达到计算上限，剩余连接尚未确认。")
-                            graph.endpointProximity?.let { proximity ->
-                                val count = proximity.values.count { it.startWithinRadius && it.endWithinRadius }
-                                Text("${count}/${proximity.size} 条道路的两个端点位于客户端打卡距离内；道路连续性和平台判定仍需核对。")
-                            }
-                            graph.topology?.let { topology ->
-                                Text("道路分段按坐标重合可归为 ${topology.weakComponents} 组；路口是否相通和行进方向仍需核对。")
-                            }
-                        }
-                        state.roadReport?.let { roads ->
-                            Text("道路检查：${roads.links.size}/${roads.plannedLinks} 段，${roads.phase.name}。" +
-                                "失败 ${roads.links.count { it.failure != null }}；检查提示 ${roads.links.count { it.issues.isNotEmpty() }}；" +
-                                "出配置边界 ${roads.links.count { it.leavesBoundary == true }}；不能当作完整可跑路线。")
-                        }
-                        Text("阶段核验：" + when (config.stageVerification) {
-                            StageVerification.DISABLED -> "三个已识别开关均为关闭；其他条件仍需核对"
-                            StageVerification.SKIPPED_EMPTY -> "配置为空，按当前策略暂时跳过人脸"
-                            StageVerification.REQUIRED -> "要求核验，首版不支持"
-                            StageVerification.UNKNOWN -> "未知，不能视为无需核验"
-                        })
-                        calendar?.let { dates ->
-                            val display = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT)
-                                .withZone(ZoneId.of("Asia/Shanghai"))
-                            Text("学期字段：" + if (dates.termStart != null && dates.termEnd != null)
-                                "${display.format(dates.termStart)}—${display.format(dates.termEnd)}（上海时区）"
-                                else "缺失或异常")
-                            Text("按当前设备时间检查：${dates.termPosition.label}；${dates.currentTimeRule.label}。")
-                            Text("平台历史响应：${dates.platformSignal.label}；不代表当前在线状态。")
-                            Text("${dates.weekEvidence.label}；" + when {
-                                dates.schoolDateRuleIdsEmpty -> "日期规则标识为空，不能替代完整有效日期核对。"
-                                dates.schoolDateRuleIdsPresent -> "日期规则标识已提供，具体有效日期仍待核对。"
-                                else -> "日期规则标识缺失，不能仅按学期字段放行。"
-                            })
-                        }
-                        review?.rules?.forEach { rule ->
-                            Text("时段 ${formatRuleTime(rule.startSecond)}—${formatRuleTime(rule.endSecond)}\n" +
-                                "距离 ${rule.minimumKm}—${rule.maximumKm} km\n" +
-                                "合规配速 ${formatPace(rule.fastestSecondsPerKm)}—${formatPace(rule.slowestSecondsPerKm)} /km\n" +
-                                "至少打卡 ${rule.requiredCheckIns} 次；在线点 ${rule.onlinePoints}，离线点 ${rule.offlinePoints}")
-                        }
-                        review?.let { report ->
-                            Text("可解析候选点：${report.candidates?.size ?: "待核对"}；跑区边界顶点：${report.allowedBoundary?.size ?: "待核对"}。" +
-                                if (state.localPreview == null) "尚无当前本地预览点位。" else "本地拟定 ${state.localPreview.points.selectedIds.size} 个预览点位，尚未开始任务。")
-                            if (!report.outsideBoundaryIds.isNullOrEmpty()) {
-                                Text("${report.outsideBoundaryIds.size} 个官方候选点落在配置边界外，已保留原候选，等待规则核对。")
-                            }
-                            Text("仍待处理：\n" + report.issues.joinToString("\n") { it.label })
-                        }
-                    }
-                    config?.structure?.let { structure ->
-                        Text(if (structure.missingSections.isEmpty()) "关键配置段已出现，具体规则仍需核对。"
-                            else "仍缺少 ${structure.missingSections.size} 个关键配置段，暂不能视为完整配置。")
-                    }
-                    Text("导出保留已识别字段和不含原始值的结构报告，不含登录凭证，不会创建运动任务。")
-                }
-            },
-            confirmButton = { TextButton(onClick = { showSummary = false }) { Text("知道了") } },
-        )
-    }
-    if (confirmClear) {
-        AlertDialog(
-            onDismissRequest = { confirmClear = false },
-            title = { Text("清除诊断配置？") },
-            text = { Text("仅删除本应用保存的脱敏配置，不操作平台账号或运动记录。") },
-            confirmButton = { TextButton(onClick = { confirmClear = false; onClear() }) { Text("清除") } },
-            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } },
-        )
-    }
+
 }
 
 @Composable
@@ -570,15 +350,6 @@ internal fun MapPage(
     state: AppState,
     runningPage: Boolean,
     onWarmup: () -> Unit,
-    onImport: () -> Unit,
-    onExport: () -> Unit,
-    onExportConnectionReport: () -> Unit,
-    onSummary: () -> Unit,
-    onClear: () -> Unit,
-    onCheckRoadGaps: () -> Unit,
-    onReviewRoadGaps: () -> Unit,
-    onReviewRoadDirections: () -> Unit,
-    onPrepareLocalPreview: () -> Unit,
     onPrepareRunningPlan: () -> Unit,
     onAutomaticAction: () -> Unit,
     onFinishAutomatic: () -> Unit,
@@ -599,9 +370,7 @@ internal fun MapPage(
         if (mapBackground != null) mapBackground() else CampusMap(state.config, state.mapConsent, mapActive, state.roadEvidence,
             state.automaticRoute ?: state.localPreview?.route ?: (state.routeResult as? io.github.ibudaoa.roads.RoutePlanResult.Draft)?.route,
             selectedIds=state.automaticRoute?.selectedIds ?: state.localPreview?.points?.selectedIds.orEmpty(),
-            automaticDisplay=runningPage && state.automaticRun.phase!=io.github.ibudaoa.running.AutomaticRunPhase.IDLE,
-            automaticPosition=state.automaticPosition.takeIf { runningPage },
-            showMapInfo = !runningPage, showDiagnostics = state.diagnosticMode)
+            automaticPosition=state.automaticPosition.takeIf { runningPage })
         if (state.mapKeyAvailable && state.mapConsent && state.config != null) {
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(
                 colors.background.copy(alpha = 0.80f), colors.background.copy(alpha = 0.15f),
@@ -625,45 +394,8 @@ internal fun MapPage(
                         IconButton(onClick = { expanded = true }) { Icon(Icons.Default.MoreVert, "更多操作") }
                         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                             DropdownMenuItem(text = { Text("跑前热身") }, onClick = { expanded = false; onWarmup() })
-                            if (state.diagnosticMode) DropdownMenuItem(text={Text("导出诊断")},enabled=state.config!=null && !state.busy && !state.automaticRun.blocksExternalUi,
-                                onClick={expanded=false;onExport()})
-                            if (state.diagnosticMode) DropdownMenuItem(text={Text("确认往返道路")},enabled=state.baseRoadGraph?.edges?.isNotEmpty()==true && !state.busy && !state.capture.active,
-                                onClick={expanded=false;onReviewRoadDirections()})
-                            if (state.diagnosticMode) DropdownMenuItem(text={Text("手动确认道路连接")},enabled=state.gapPlan?.gaps?.isNotEmpty()==true && !state.busy && !state.capture.active,
-                                onClick={expanded=false;onReviewRoadGaps()})
-                            if (state.diagnosticMode) {
-                                DropdownMenuItem(text={ Text("本地路线预览") },
-                                    enabled=state.roadGraph?.edges?.isNotEmpty() == true && state.mapConsent && !state.busy && !state.capture.active,
-                                    onClick={ expanded=false; onPrepareLocalPreview() })
-                                DropdownMenuItem(text = { Text("导出连接诊断") }, enabled = !state.busy && !state.automaticRun.blocksExternalUi,
-                                    onClick = { expanded = false; onExportConnectionReport() })
-                                DropdownMenuItem(text = { Text("导入诊断配置") }, enabled = !state.busy && !state.capture.active,
-                                    onClick = { expanded = false; onImport() })
-                                DropdownMenuItem(text = { Text("查看诊断摘要") },
-                                    onClick = { expanded = false; onSummary() })
-                                DropdownMenuItem(text = { Text("检查道路间隔") },
-                                    enabled = state.roadEvidence != null && !state.busy && !state.capture.active,
-                                    onClick = { expanded = false; onCheckRoadGaps() })
-                                DropdownMenuItem(text = { Text("清除诊断配置") }, enabled = state.config != null && !state.busy && !state.capture.active,
-                                    onClick = { expanded = false; onClear() })
-                            }
                         }
                     }
-                }
-                if (runningPage && state.diagnosticMode && state.preparationCompleted) {
-                    val preparationFailure = state.preparationError ?: when (roads?.report?.phase) {
-                        RoadBatchPhase.FAILED -> "道路核对未完成，请点击完成准备后重试。"
-                        RoadBatchPhase.INTERRUPTED -> "道路核对已中断，请点击完成准备后重试。"
-                        else -> null
-                    }
-                    preparationFailure?.let { Text(it, color = colors.error) }
-                }
-                if (state.gapChecking) Text("正在检查道路间隔 ${state.gapReport?.outcomes?.size ?: 0}/${state.gapReport?.planned ?: 0}，请保持应用前台。")
-                else state.gapReport?.let { Text("道路间隔检查：${it.outcomes.size}/${it.planned}，结果可导出。") }
-                    ?: state.gapEvidence?.let { Text("已保存 ${it.records.size} 处道路间隔结果，可继续检查或导出。") }
-                state.previewSummary?.takeIf { !runningPage || it.phase != PreviewPhase.DRAFT }?.let { preview ->
-                    Text(if (preview.phase == PreviewPhase.DRAFT) "${if (state.localPreview?.route != null) "本地草稿" else "上次本地预览"}约 ${String.format(Locale.ROOT,"%.2f",(preview.routeMeters ?: 0.0)/1000)} km · 拟定 ${preview.selectedCount} 个点"
-                        else preview.pointProblem?.label ?: preview.problem?.label ?: "正在规划路线")
                 }
                 Spacer(Modifier.height(22.dp))
                 if (runningPage) {
@@ -723,35 +455,6 @@ internal fun MapPage(
                     val remaining=auto.remainingSeconds
                     if(remaining!=null && auto.phase in setOf(io.github.ibudaoa.running.AutomaticRunPhase.RUNNING,io.github.ibudaoa.running.AutomaticRunPhase.PAUSED))
                         Text((if(auto.phase==io.github.ibudaoa.running.AutomaticRunPhase.PAUSED) "继续后预计还需 " else "预计剩余 ")+"%d分%02d秒".format(Locale.ROOT,remaining/60,remaining%60),style=MaterialTheme.typography.bodyMedium)
-                    if(state.diagnosticMode) {
-                        Text(when(auto.phase) {
-                            io.github.ibudaoa.running.AutomaticRunPhase.STARTING -> "正在登记本次自动任务"
-                            io.github.ibudaoa.running.AutomaticRunPhase.RUNNING -> "自动执行中 · %.2f / %.2f km · 经过 %d/%d 点".format(Locale.ROOT,auto.meters/1000,auto.targetMeters/1000,auto.visitedPoints,auto.requiredPoints)
-                            io.github.ibudaoa.running.AutomaticRunPhase.PAUSED -> "自动执行已暂停 · 保留原路线和点位，暂停计入总用时"
-                            io.github.ibudaoa.running.AutomaticRunPhase.FINISHING -> "正在自动上传并提交本次记录"
-                            io.github.ibudaoa.running.AutomaticRunPhase.AWAITING_VERDICT -> "记录已创建，等待核对平台判定"
-                            io.github.ibudaoa.running.AutomaticRunPhase.VALID -> "平台已确认本次记录有效"
-                            io.github.ibudaoa.running.AutomaticRunPhase.INVALID -> "本次记录未被判定有效"
-                            io.github.ibudaoa.running.AutomaticRunPhase.INTERRUPTED -> if(state.automaticRestoring) "正在恢复上次任务" else "自动任务已中断，需核对原记录"
-                            else -> "自动执行准备未完成，请导出诊断"
-                        },style=MaterialTheme.typography.bodySmall)
-                        if(auto.phase!=io.github.ibudaoa.running.AutomaticRunPhase.INVALID)
-                            state.automaticFailureReason?.let { Text(it,style=MaterialTheme.typography.bodySmall) }
-                        if(auto.phase !in setOf(io.github.ibudaoa.running.AutomaticRunPhase.VALID,io.github.ibudaoa.running.AutomaticRunPhase.INVALID)) {
-                            auto.ruleProblems.sortedBy { it.ordinal }.forEach { Text(it.label,style=MaterialTheme.typography.bodySmall) }
-                            val issue=when {
-                                auto.problem?.startsWith("MATERIAL_")==true -> "提交材料未通过一致性检查，已保留原任务。"
-                                auto.problem=="PREPARATION_CHANGED" -> "运行准备已变化，原任务已保留，需先核对。"
-                                auto.problem=="REGISTRATION_TIME_MISMATCH" -> "手机与平台时间相差过大，已停止推进并保留原任务。"
-                                auto.problem in setOf("WRITE_RESULT_UNCERTAIN","ASSOCIATION_UNCERTAIN") -> "请求结果尚未确认，请先核对原任务。"
-                                auto.problem=="RECORD_MISMATCH" -> "返回记录与本次任务不匹配，尚未确认判定。"
-                                auto.problem=="RECORD_QUERY_FAILED" -> "暂未取得平台判定，请稍后核对。"
-                                auto.problem=="RECORD_UNCONFIRMED" -> "结束请求结果未知，请先在步道乐跑核对。"
-                                else -> null
-                            }
-                            issue?.let { Text(it,style=MaterialTheme.typography.bodySmall) }
-                        }
-                    }
                 }
                 state.automaticRecoveryIssue?.let { Text(it,style=MaterialTheme.typography.bodyMedium) }
                 val verifying=state.automaticRecoveryIssue==null && (auto.verification==io.github.ibudaoa.running.AutomaticVerificationState.VERIFYING || auto.phase in setOf(io.github.ibudaoa.running.AutomaticRunPhase.STARTING,
@@ -833,7 +536,7 @@ private fun Metric(label: String, value: String, modifier: Modifier = Modifier) 
 }
 
 @Composable
-internal fun SettingsPage(state: AppState, onExit: () -> Unit, onConnect: () -> Unit, onMessage: (String) -> Unit, onCheckUpdates: (UpdateSource) -> Unit, onDiagnosticMode: (Boolean) -> Unit, onConfigureMapKey: () -> Unit) {
+internal fun SettingsPage(state: AppState, onExit: () -> Unit, onConnect: () -> Unit, onMessage: (String) -> Unit, onCheckUpdates: (UpdateSource) -> Unit, onDiagnosticMode: (Boolean) -> Unit, onExportFeedback: () -> Unit, onConfigureMapKey: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -971,6 +674,13 @@ internal fun SettingsPage(state: AppState, onExit: () -> Unit, onConnect: () -> 
                     modifier = Modifier.semantics { contentDescription = "调试模式" },
                 )
             }
+        }
+
+        if (state.diagnosticMode) {
+            val canExport = !state.busy && !state.capture.active && !state.automaticRun.blocksExternalUi
+            ToolCard("导出日志", if (canExport) "复现问题后保存日志文件" else "请等待当前操作完成",
+                Icons.Default.Settings, Icons.AutoMirrored.Filled.OpenInNew, enabled = canExport,
+                onClick = onExportFeedback)
         }
 
     }

@@ -11,6 +11,7 @@ internal object DiagnosticMode {
         if (!enabled) clear(context)
     }
     fun clear(context: Context) {
+        io.github.ibudaoa.diagnostics.FeedbackLog.clear(context)
         context.applicationContext.noBackupFilesDir.listFiles().orEmpty().filter {
             it.name.startsWith("run-result-") || it.name.startsWith("run-task-reviewed-")
         }.forEach { check(it.delete() || !it.exists()) { "Diagnostic cleanup failed" } }

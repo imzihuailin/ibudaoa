@@ -13,7 +13,6 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withTimeout
-import io.github.ibudaoa.diagnostics.PreparationExport
 import androidx.lifecycle.viewModelScope
 import io.github.ibudaoa.data.DiagnosticStore
 import io.github.ibudaoa.diagnostics.DiagnosticCodec
@@ -35,7 +34,9 @@ import io.github.ibudaoa.capture.CaptureProblem
 import io.github.ibudaoa.capture.CapturePhase
 import io.github.ibudaoa.capture.CaptureRuntime
 import io.github.ibudaoa.capture.CaptureState
-import io.github.ibudaoa.capture.ConnectionReport
+import io.github.ibudaoa.diagnostics.FeedbackLog
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import io.github.ibudaoa.capture.AccountSessionRuntime
 import io.github.ibudaoa.capture.AccountSessionSnapshot
 import io.github.ibudaoa.capture.AccountReadTransport
@@ -213,6 +214,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     init {
+        viewModelScope.launch {
+            state.map { if (it.diagnosticMode) FeedbackLog.snapshot(it) else null }
+                .distinctUntilChanged()
+                .collect { snapshot ->
+                    if (snapshot != null) withContext(Dispatchers.IO) {
+                        try {
+                            FeedbackLog.recordState(getApplication(), snapshot)
+                        } catch (_: java.io.IOException) {
+                            showMessage("无法记录反馈日志，请检查可用存储空间。")
+                        }
+                    }
+                }
+        }
         viewModelScope.launch {
             val status = MapKeys.load(application)
             mutableState.update { it.copy(mapKeyStatus = status, mapKeyAvailable = MapKeys.current() != null) }
@@ -1612,60 +1626,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         messages.send("已导入脱敏配置，仅供诊断；账号尚未连接，不能开始任务。")
     }
 
-    fun exportConfig(uri: Uri) {
-        if (!state.value.diagnosticMode) return showMessage("请先在设置中开启调试模式。")
-        val snapshot = state.value.config ?: return
-        val automatic=state.value.automaticRun
-        val requirements=state.value.executionRequirements
-        val report = state.value.roadReport
-        val epoch = state.value.connectionEpoch
-        val captureRevision = state.value.captureRevision
-        val capturedAt = state.value.capturedAtEpochSecond
-        val evidence = state.value.roadEvidence
-        val gapReport = state.value.gapReport
-        val gapEvidence = state.value.gapEvidence
-        val manualGaps = state.value.manualGaps
-        val reviewedDirections = state.value.reviewedDirections
-        val previewSummary = state.value.previewSummary
-        val locationDiagnostics = state.value.locationDiagnostics
-        val accountCheck = state.value.capture
-        val accountSession=state.value.accountSession
-        val runSummary=state.value.runningPlanSummary
-        operation {
-            val (graph, effectiveGapReport) = if (evidence != null && report?.phase != RoadBatchPhase.RUNNING) withContext(Dispatchers.Default) {
-                val metric = AmapDistance()
-                val base = runCatching { ObservedRoadGraphBuilder.build(snapshot, evidence, metric, gapEvidence, manualGaps, automatic = true) }.getOrNull()
-                val graph = base
-                val savedReport = gapEvidence?.let { saved -> runCatching {
-                    val plan = RoadGapPlan.create(snapshot, evidence, metric)
-                    check(saved.scope == plan.scope && saved.evidenceFingerprint == plan.evidenceFingerprint &&
-                        saved.records.map { it.gap } == plan.gaps.take(saved.records.size))
-                    RoadGapReport(plan.scope, plan.evidenceFingerprint, plan.eligibleGapCount, plan.gaps.size,
-                        saved.records.map { it.outcome }, saved.records.size < plan.gaps.size)
-                }.getOrNull() }
-                graph to (gapReport ?: savedReport)
-            } else null to null
-            withContext(Dispatchers.IO) {
-                val output = getApplication<Application>().contentResolver.openOutputStream(uri, "wt")
-                    ?: error("No output stream")
-                output.bufferedWriter(Charsets.UTF_8).use {
-                    it.write(PreparationExport.encode(snapshot, epoch, captureRevision, report, capturedAt, graph, effectiveGapReport, evidence, AmapDistance(), previewSummary, locationDiagnostics, accountCheck,accountSession,runSummary,null,requirements,automatic))
-                }
-            }
-            messages.send("脱敏配置已导出，未知字段与账号凭证未包含在文件中。")
+    fun exportFeedback(uri: Uri) {
+        val current = state.value
+        if (!current.diagnosticMode) return showMessage("请先在设置中开启调试模式。")
+        if (current.busy || current.capture.active || current.automaticRun.blocksExternalUi) {
+            return showMessage("请等待当前操作完成后再导出日志。")
         }
-    }
-
-    fun exportConnectionReport(uri: Uri) {
-        val snapshot = state.value
-        operation {
+        operation("日志保存失败，请重试。") {
             withContext(Dispatchers.IO) {
-                getApplication<Application>().contentResolver.openOutputStream(uri, "wt")
-                    ?.bufferedWriter(Charsets.UTF_8)?.use {
-                        it.write(ConnectionReport.encode(snapshot.capture, snapshot.certificateTrusted, snapshot.capturedConfig,snapshot.accountSession))
-                    } ?: error("No output stream")
+                val context = getApplication<Application>()
+                val report = FeedbackLog.encode(context, FeedbackLog.snapshot(current))
+                val output = context.contentResolver.openOutputStream(uri, "wt")
+                    ?: error("No output stream")
+                output.bufferedWriter(Charsets.UTF_8).use { it.write(report) }
             }
-            messages.send("连接诊断已导出，不含凭证、原始请求或响应。")
+            messages.send("日志已保存。")
         }
     }
 
