@@ -8,7 +8,7 @@ import org.junit.Test
 class ReleaseUpdatesTest {
     private val repository=ReleaseRepository.parse("https://github.com/example/ibudaoa")!!
     private val github = UpdateSource.GITHUB
-    private val gitee = UpdateSource.GITEE
+    private val gitcode = UpdateSource.GITCODE
 
     private fun release(version: String = "1.0.10", asset: String = "ibudaoa-$version.apk",
         state: String = "uploaded", draft: Boolean = false, prerelease: Boolean = false, tag: String = "v$version"
@@ -78,20 +78,26 @@ class ReleaseUpdatesTest {
         assertEquals(UpdatePhase.INTERRUPTED, closed.check(repository, github, "1.0.9").phase)
     }
 
-    @Test fun `Gitee checks its release and its own attachment list without GitHub`() {
-        val requests = mutableListOf<String>()
-        val client = ReleaseUpdateClient { url ->
-            requests += url.toString()
-            val body = if (url.path.endsWith("/latest")) {
-                """{"id":42,"tag_name":"v1.0.10","prerelease":false}"""
-            } else """[{"name":"ibudaoa-1.0.10.apk"}]"""
-            Fake(url, 200, body.toByteArray())
-        }
-        assertEquals(UpdateSummary(UpdatePhase.AVAILABLE, "1.0.10", gitee), client.check(repository, gitee, "1.0.9"))
-        assertEquals(listOf(
-            "https://gitee.com/api/v5/repos/example/ibudaoa/releases/latest",
-            "https://gitee.com/api/v5/repos/example/ibudaoa/releases/42/attach_files",
-        ), requests)
+    private fun gitcodeRelease(type: String = "attach", prerelease: Boolean = false, version: String = "1.0.10") =
+        """{"tag_name":"v$version","prerelease":$prerelease,
+            "assets":[{"name":"ibudaoa-$version.apk","type":"$type"}]}""".toByteArray()
+
+    @Test fun `GitCode replaces the old default and preserves GitHub preference`() {
+        assertEquals(gitcode, UpdateSource.fromPreference(null))
+        assertEquals(gitcode, UpdateSource.fromPreference("GITEE"))
+        assertEquals(gitcode, UpdateSource.fromPreference("GITCODE"))
+        assertEquals(github, UpdateSource.fromPreference("GITHUB"))
+    }
+
+    @Test fun `GitCode checks the mirror and requires a stable release with an APK attachment`() {
+        fun check(payload: ByteArray) = ReleaseUpdateClient { url ->
+            assertEquals("https://api.gitcode.com/api/v5/repos/gcw_EtU4bdEe/ibudaoa/releases/latest", url.toString())
+            Fake(url, 200, payload)
+        }.use { it.check(repository, gitcode, "1.0.9") }
+
+        assertEquals(UpdateSummary(UpdatePhase.AVAILABLE, "1.0.10", gitcode), check(gitcodeRelease()))
+        assertEquals(UpdatePhase.NO_APK, check(gitcodeRelease(type = "source")).phase)
+        assertEquals(UpdatePhase.NO_APK, check(gitcodeRelease(prerelease = true)).phase)
     }
 
     @Test fun `download checks the exact tag and matching APK at the selected source`() {
@@ -104,32 +110,24 @@ class ReleaseUpdatesTest {
             githubClient.resolveDownload(repository, github, "1.0.10"),
         )
 
-        val giteeClient = ReleaseUpdateClient { url ->
-            assertEquals("gitee.com", url.host)
-            val body = when {
-                url.path.endsWith("/tags/v1.0.10") -> """{"id":42,"tag_name":"v1.0.10","prerelease":false}"""
-                url.path.endsWith("/42/attach_files") -> """[{"name":"ibudaoa-1.0.10.apk"}]"""
-                else -> error("Unexpected update request")
-            }
-            Fake(url, 200, body.toByteArray())
+        val gitcodeClient = ReleaseUpdateClient { url ->
+            assertEquals("https://api.gitcode.com/api/v5/repos/gcw_EtU4bdEe/ibudaoa/releases/tags/v1.0.10", url.toString())
+            Fake(url, 200, gitcodeRelease())
         }
         assertEquals(
-            UpdateDownload(UpdatePhase.AVAILABLE, "https://gitee.com/example/ibudaoa/releases/download/v1.0.10/ibudaoa-1.0.10.apk"),
-            giteeClient.resolveDownload(repository, gitee, "1.0.10"),
+            UpdateDownload(UpdatePhase.AVAILABLE, "https://gitcode.com/gcw_EtU4bdEe/ibudaoa/releases/download/v1.0.10/ibudaoa-1.0.10.apk"),
+            gitcodeClient.resolveDownload(repository, gitcode, "1.0.10"),
         )
     }
 
     @Test fun `download stays unavailable while the mirror has the wrong tag or lacks the APK`() {
         val wrongTag = ReleaseUpdateClient { Fake(it, 200, release(version = "1.0.11")) }
         assertEquals(UpdateDownload(UpdatePhase.NO_APK), wrongTag.resolveDownload(repository, github, "1.0.10"))
-        val incompleteMirror = ReleaseUpdateClient { url ->
-            val body = if (url.path.endsWith("/tags/v1.0.10")) {
-                """{"id":42,"tag_name":"v1.0.10","prerelease":false}"""
-            } else """[{"name":"ibudaoa-1.0.10.apk.sha256"}]"""
-            Fake(url, 200, body.toByteArray())
-        }
-        assertEquals(UpdateDownload(UpdatePhase.NO_APK), incompleteMirror.resolveDownload(repository, gitee, "1.0.10"))
+        val wrongMirrorTag = ReleaseUpdateClient { Fake(it, 200, gitcodeRelease(version = "1.0.11")) }
+        assertEquals(UpdateDownload(UpdatePhase.NO_APK), wrongMirrorTag.resolveDownload(repository, gitcode, "1.0.10"))
+        val incompleteMirror = ReleaseUpdateClient { Fake(it, 200, gitcodeRelease(type = "source")) }
+        assertEquals(UpdateDownload(UpdatePhase.NO_APK), incompleteMirror.resolveDownload(repository, gitcode, "1.0.10"))
         val offline = ReleaseUpdateClient { Fake(it, 500, ByteArray(0)) }
-        assertEquals(UpdateDownload(UpdatePhase.FAILED), offline.resolveDownload(repository, gitee, "1.0.10"))
+        assertEquals(UpdateDownload(UpdatePhase.FAILED), offline.resolveDownload(repository, gitcode, "1.0.10"))
     }
 }

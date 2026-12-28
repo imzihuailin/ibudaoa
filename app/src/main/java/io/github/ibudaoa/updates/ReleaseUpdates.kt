@@ -12,21 +12,29 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
 enum class UpdateSource(val label: String, val host: String, val apiBase: String, val accept: String) {
-    GITEE("Gitee（国内）", "gitee.com", "https://gitee.com/api/v5", "application/json"),
-    GITHUB("GitHub", "github.com", "https://api.github.com", "application/vnd.github+json"),
+    GITCODE("GitCode（国内）", "gitcode.com", "https://api.gitcode.com/api/v5", "application/json"),
+    GITHUB("GitHub", "github.com", "https://api.github.com", "application/vnd.github+json");
+
+    companion object {
+        fun fromPreference(name: String?): UpdateSource = entries.firstOrNull { it.name == name } ?: GITCODE
+    }
 }
 
 /** Public release metadata only. Never receives account, school, device or location material. */
 @ConsistentCopyVisibility
 data class ReleaseRepository private constructor(val url: String, val owner: String, val name: String) {
-    fun releaseApi(source: UpdateSource, path: String) = "${source.apiBase}/repos/$owner/$name/releases/$path"
+    private fun projectPath(source: UpdateSource): String = when (source) {
+        UpdateSource.GITCODE -> "gcw_EtU4bdEe/ibudaoa"
+        UpdateSource.GITHUB -> "$owner/$name"
+    }
+
+    fun releaseApi(source: UpdateSource, path: String) = "${source.apiBase}/repos/${projectPath(source)}/releases/$path"
 
     fun downloadUrl(source: UpdateSource, version: String): String =
-        "https://${source.host}/$owner/$name/releases/download/v$version/${apkName(version)}"
+        "https://${source.host}/${projectPath(source)}/releases/download/v$version/${apkName(version)}"
 
     companion object {
         fun parse(raw: String): ReleaseRepository? = runCatching {
@@ -92,7 +100,10 @@ internal object ReleaseUpdateDecoder {
     fun hasApk(assets: JsonArray, source: UpdateSource, version: String): Boolean =
         assets.filterIsInstance<JsonObject>().any { asset ->
             asset["name"]?.jsonPrimitive?.contentOrNull == apkName(version) &&
-                (source == UpdateSource.GITEE || asset["state"]?.jsonPrimitive?.contentOrNull == "uploaded")
+                when (source) {
+                    UpdateSource.GITCODE -> asset["type"]?.jsonPrimitive?.contentOrNull == "attach"
+                    UpdateSource.GITHUB -> asset["state"]?.jsonPrimitive?.contentOrNull == "uploaded"
+                }
         }
 }
 
@@ -131,14 +142,7 @@ internal class ReleaseUpdateClient(
         val release = (read(repository.releaseApi(source, path), source) ?: return null) as JsonObject
         val version = ReleaseUpdateDecoder.stableVersion(release, source) ?: return null
         if (exactVersion != null && version != exactVersion) return null
-        val assets = when (source) {
-            UpdateSource.GITHUB -> release["assets"] as JsonArray
-            UpdateSource.GITEE -> {
-                val id = requireNotNull(release["id"]?.jsonPrimitive?.longOrNull)
-                require(id > 0)
-                (read(repository.releaseApi(source, "$id/attach_files"), source) ?: return null) as JsonArray
-            }
-        }
+        val assets = release["assets"] as JsonArray
         return version.takeIf { ReleaseUpdateDecoder.hasApk(assets, source, it) }
     }
 

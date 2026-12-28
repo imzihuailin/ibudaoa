@@ -121,7 +121,7 @@ data class AppState(
     val automaticRoute:FixedPointRoute?=null,
     val automaticPosition:io.github.ibudaoa.domain.CampusCoordinate?=null,
     val executionRequirements:RunRuntimeRequirements?=null,
-    val updateSource: UpdateSource = UpdateSource.GITEE,
+    val updateSource: UpdateSource = UpdateSource.GITCODE,
     val updateCheck: UpdateSummary = UpdateSummary(),
     val availableUpdateVersion: String? = null,
     val pendingUpdateNotice: String? = null,
@@ -148,9 +148,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val store = DiagnosticStore(application)
     private val updatePreferences = application.getSharedPreferences("updates", Application.MODE_PRIVATE)
-    private val savedUpdateSource = UpdateSource.entries.firstOrNull {
-        it.name == updatePreferences.getString("check_source", null)
-    } ?: UpdateSource.GITEE
+    private val savedUpdateSource = UpdateSource.fromPreference(updatePreferences.getString("check_source", null))
     private val mutableState = MutableStateFlow(AppState(updateSource = savedUpdateSource))
     val state = mutableState.asStateFlow()
     private val messages = Channel<String>(Channel.BUFFERED)
