@@ -118,8 +118,8 @@ object WalkingRoadReviewer {
             review.forbiddenRegionIsEmpty != true, maximumGap)
     }
 
-    const val SOURCE = "amap-walk-v2-map11.3.100-search9.8.1"
-    const val DISTANCE = "amap-11.3.100-calculateLineDistance-v1"
+    const val SOURCE = "amap-walk-v2-search9.7.4"
+    const val DISTANCE = "amap-lite-1.3.2-calculateLineDistance-v1"
     private fun CampusCoordinate.valid() = latitude.isFinite() && longitude.isFinite() &&
         latitude in -90.0..90.0 && longitude in -180.0..180.0
 }

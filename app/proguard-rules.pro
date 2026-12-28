@@ -2,7 +2,7 @@
 # Bundled AMap dynamically loads its SDK components and native entry points.
 -keep class com.amap.** { *; }
 -keep class com.autonavi.** { *; }
--keep class org.bouncycastle.** { *; }
+# Certificate encoding uses direct ASN.1 calls and can be traced by R8.
 # Optional classes are already absent from the bundled SDK; preserve its runtime fallback.
 -dontwarn com.amap.ams.gnss.GnssSoftLocator
 -dontwarn net.jafama.FastMath

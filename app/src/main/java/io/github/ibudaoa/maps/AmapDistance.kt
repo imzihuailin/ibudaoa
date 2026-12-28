@@ -7,7 +7,7 @@ import io.github.ibudaoa.domain.PlatformDistance
 
 /** Same API as the inspected client; coordinate alignment and device validation are still required. */
 class AmapDistance : PlatformDistance {
-    override val implementationId = "amap-11.3.100-calculateLineDistance-v1"
+    override val implementationId = "amap-lite-1.3.2-calculateLineDistance-v1"
     override fun meters(from: CampusCoordinate, to: CampusCoordinate): Double {
         require(listOf(from, to).all {
             it.latitude.isFinite() && it.longitude.isFinite() &&

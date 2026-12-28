@@ -1,3 +1,6 @@
+import java.net.URI
+import java.security.MessageDigest
+import java.util.zip.ZipInputStream
 import java.util.Properties
 
 plugins {
@@ -15,6 +18,33 @@ require(localRepositoryUrl.isEmpty() || localRepositoryUrl.matches(Regex("https:
     "project.repository.url must be a public HTTPS GitHub repository URL"
 }
 
+// The official Lite SDK is distributed as a ZIP rather than a Maven artifact.
+val liteMapJar = layout.buildDirectory.file("sdk/amap-lite-1.3.2.jar")
+val fetchLiteMapSdk by tasks.registering {
+    outputs.file(liteMapJar)
+    doLast {
+        val url = URI("https://a.amap.com/lbs/static/amap_3dmap_lite/Lite3DMap.zip").toURL()
+        val archive = url.openConnection().apply {
+            connectTimeout = 15_000
+            readTimeout = 30_000
+        }.getInputStream().use { it.readBytes() }
+        val checksum = MessageDigest.getInstance("SHA-256")
+            .digest(archive).joinToString("") { "%02x".format(it) }
+        check(checksum == "63e0a2e2c076b8920e5bec161a31d620e0209caf2a80e29b2786d1304912eec7") {
+            "Unexpected AMap Lite SDK archive checksum"
+        }
+        ZipInputStream(archive.inputStream()).use { zip ->
+            val jar = generateSequence { zip.nextEntry }.first {
+                it.name == "Lite3DMap/Lite3DMap_1.3.2_AMapSearch_9.7.4_AMapLocation_6.4.9_20250521.jar"
+            }
+            check(!jar.isDirectory)
+            val output = liteMapJar.get().asFile
+            output.parentFile.mkdirs()
+            output.outputStream().use { zip.copyTo(it) }
+        }
+    }
+}
+
 android {
     namespace = "io.github.ibudaoa"
     compileSdk = 36
@@ -23,8 +53,8 @@ android {
         applicationId = "io.github.ibudaoa"
         minSdk = 29
         targetSdk = 36
-        versionCode = 106
-        versionName = "1.0.8"
+        versionCode = 107
+        versionName = "1.0.9"
         buildConfigField("String", "REPOSITORY_URL", "\"$localRepositoryUrl\"")
         ndk { abiFilters += listOf("arm64-v8a") }
     }
@@ -48,6 +78,7 @@ android {
 
     packaging.resources {
         excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+        excludes += "org/bouncycastle/pqc/crypto/picnic/*.properties"
         excludes += "META-INF/INDEX.LIST" // Desktop JAR lookup indexes are not used by Android.
         merges += "META-INF/io.netty.versions.properties"
     }
@@ -72,7 +103,7 @@ androidComponents {
 }
 
 dependencies {
-    implementation(libs.amap.bundle)
+    implementation(files(liteMapJar).builtBy(fetchLiteMapSdk))
     implementation(platform(libs.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)

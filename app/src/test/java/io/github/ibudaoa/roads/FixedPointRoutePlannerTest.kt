@@ -9,7 +9,7 @@ import org.junit.Test
 class FixedPointRoutePlannerTest {
     private val day=LocalDate.of(2026,10,28)
     private val time=30_000
-    private val metric="amap-11.3.100-calculateLineDistance-v1"
+    private val metric="amap-lite-1.3.2-calculateLineDistance-v1"
     private val config=DiagnosticCodec.decode("""{"school_id":1,"term_id":2,"run_zone_id":3,
         "role":1,"authStatus":2,"set_point_type":1,"point_type":1,"repeat_num":0,"log_mode":1,"log_logic":1,"is_limit_range":0,
         "run_face_verify_config":{},"time_rule_arr":[{"start_time":21600,"end_time":79200,
