@@ -238,7 +238,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             mutableState.update { it.copy(diagnosticMode=enabled) }
         }
         viewModelScope.launch {
-            AccountSessionRuntime.session.state.collect { session -> mutableState.update { it.copy(accountSession=session) } }
+            AccountSessionRuntime.session.state.collect { session ->
+                mutableState.update { current ->
+                    val plan = current.runningPlanSummary
+                    val recoveredAccount = session.preparationCurrent && session.lastRead?.readAccepted == true
+                    val staleAccountBlock = plan.phase == RunningPlanPhase.BLOCKED &&
+                        plan.problem in setOf(RunningPlanProblem.ACCOUNT, RunningPlanProblem.ONLINE_EXPIRED)
+                    current.copy(
+                        accountSession = session,
+                        runningPlanSummary = if (recoveredAccount && staleAccountBlock) RunningPlanSummary() else plan,
+                    )
+                }
+            }
         }
         viewModelScope.launch {
             withContext(Dispatchers.IO) { AccountSessionRuntime.initialize(getApplication()) }

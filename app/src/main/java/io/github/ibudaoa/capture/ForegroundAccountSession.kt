@@ -429,6 +429,7 @@ internal class ForegroundAccountSession(private val clock:()->Long={System.nanoT
             if(result.readAccepted && freshConfig!=null && preparation.phase in setOf(LivePreparationPhase.MATCHED,LivePreparationPhase.CHANGED))
                 verifiedSchool=VerifiedSchoolConfig(freshConfig!!,savedConfig,currentTime(),revision,runtimeRequirements)
             active=null
+            runCatching { android.util.Log.i("AccountReadDiagnosis", "outcome=${result.outcome.name} preparation=${preparation.phase.name}") }
             mutable.value=mutable.value.copy(lastRead=result,preparation=preparation,lastPreparation=preparation,
                 preparationCurrent=preparation.phase in setOf(LivePreparationPhase.MATCHED,LivePreparationPhase.CHANGED),phase=when {
                 mutable.value.refreshOutcome==AccountRefreshOutcome.STORAGE_FAILED -> AccountSessionPhase.STORAGE_ERROR
