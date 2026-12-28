@@ -36,6 +36,7 @@ data class FixedPointRoute(
     val includesReviewedOrigin: Boolean = false,
     val originAccessMeters:Double=0.0,
     val originAccessSource:OriginAccessSource?=null,
+    val automaticRoadOrigin: Boolean = false,
 )
 
 /** Searches only directed, continuous SDK-observed legs; it cannot create missing paths or change point IDs. */

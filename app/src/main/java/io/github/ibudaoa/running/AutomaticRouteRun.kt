@@ -44,7 +44,7 @@ internal class AutomaticRouteRun(val route:FixedPointRoute,points:Map<String,Cam
         private set
     init {
         require(points.keys==route.selectedIds.toSet() && points.size in 2..8 && radius.isFinite() && radius>0 && paceSecondsPerKm>0)
-        require(route.includesReviewedOrigin && route.legs.isNotEmpty())
+        require((route.includesReviewedOrigin || route.automaticRoadOrigin) && route.legs.isNotEmpty())
         for(leg in route.legs) {
             require(leg.points.size>=2)
             if(polyline.isNotEmpty()) require(metric.meters(polyline.last(),leg.points.first())<=0.01) { "Automatic route has an unreviewed join" }
@@ -115,7 +115,7 @@ internal class AutomaticRouteRun(val route:FixedPointRoute,points:Map<String,Cam
     @Synchronized fun completion():AutomaticRunSnapshot = completed ?: error("Run is not frozen")
     @Synchronized fun inspection():AutomaticRunSnapshot = completed ?: AutomaticRunSnapshot(samples,visits.values.toList(),fixedPoints.keys,elapsed,active)
     @Synchronized fun checkpoint():JsonObject = buildJsonObject {
-        put("v",1);put("radius",radius);put("pace",paceSecondsPerKm)
+        put("v",1);put("roadOrigin",route.automaticRoadOrigin);put("startId",route.startId);put("radius",radius);put("pace",paceSecondsPerKm)
         put("scope",buildJsonArray { add(route.scope.connectionEpoch);add(route.scope.schoolId);add(route.scope.termId);add(route.scope.zoneId);add(route.scope.configHash) })
         put("fingerprint",route.roadFingerprint);put("min",route.minimumTargetMeters);put("max",route.maximumTargetMeters)
         put("ids",JsonArray(route.selectedIds.map(::JsonPrimitive)))
@@ -134,9 +134,11 @@ internal class AutomaticRouteRun(val route:FixedPointRoute,points:Map<String,Cam
             val ids=o.getValue("ids").jsonArray.map { it.jsonPrimitive.content }
             val points=o.getValue("points").jsonObject.mapValues { coord(it.value.jsonArray) }
             val line=o.getValue("line").jsonArray.map { coord(it.jsonArray) }
-            val route=FixedPointRoute(scope,o.getValue("fingerprint").jsonPrimitive.content,ids,ids.first(),ids,
+            val roadOrigin = o["roadOrigin"]?.jsonPrimitive?.content == "true"
+            val startId = o["startId"]?.jsonPrimitive?.content ?: ids.first()
+            val route=FixedPointRoute(scope,o.getValue("fingerprint").jsonPrimitive.content,ids,startId,ids,
                 listOf(ObservedRoadEdge(ids.first(),ids.last(),line,line.zipWithNext().sumOf { (x,y)->metric.meters(x,y) })),
-                0.0,Double.MAX_VALUE,o.getValue("min").jsonPrimitive.double,o.getValue("max").jsonPrimitive.double,includesReviewedOrigin=true)
+                0.0,Double.MAX_VALUE,o.getValue("min").jsonPrimitive.double,o.getValue("max").jsonPrimitive.double,includesReviewedOrigin=!roadOrigin,automaticRoadOrigin=roadOrigin)
             return AutomaticRouteRun(route,points,o.getValue("radius").jsonPrimitive.double,metric,o.getValue("pace").jsonPrimitive.int).apply {
                 elapsed=o.getValue("elapsed").jsonPrimitive.long + (System.currentTimeMillis()-o.getValue("saved").jsonPrimitive.long).coerceAtLeast(0)
                 active=o.getValue("active").jsonPrimitive.long

@@ -167,7 +167,6 @@ fun IbudaoaApp(
     onMessage: (String) -> Unit,
     onCancelCapture: () -> Unit,
     onMapConsent: (Boolean) -> Unit,
-    onLocationStartupHandled: () -> Unit,
     onReconnect: () -> Unit,
     onVerifyAccount: () -> Unit,
     onCheckRoadGaps: () -> Unit,
@@ -212,15 +211,6 @@ fun IbudaoaApp(
             onDismissAutomaticNotice()
         }
     }
-    val locationPermission = io.github.ibudaoa.maps.LocalLocationPermission.current
-    var attemptedLocation by rememberSaveable(state.locationCheckCycle) { mutableStateOf(false) }
-    var finishAfterLocation by rememberSaveable(state.locationCheckCycle) { mutableStateOf(false) }
-    LaunchedEffect(state.loaded, state.locationCheckCycle, state.locationStartupPending) {
-        if (state.loaded && state.locationStartupPending) {
-            attemptedLocation = false
-            onLocationStartupHandled()
-        }
-    }
     val foreground = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.RESUMED)
     LaunchedEffect(state.runNotificationEntry) {
         if(state.runNotificationEntry>0)destination=Destination.RUN
@@ -230,7 +220,6 @@ fun IbudaoaApp(
     LaunchedEffect(warmupReason, foreground, state.accountSession.phase, showWarmup, roads, showSettingsMapKey) {
         if (roads != null && foreground && !showSettingsMapKey && warmupReason != null && handledWarmupReason != warmupReason.name) {
             handledWarmupReason = warmupReason.name
-            finishAfterLocation = warmupReason == WarmupReason.LOCATION && roads?.ready == true
             showWarmup = true
         } else if (WarmupPolicy.recovered(state) && !showWarmup) {
             handledWarmupReason = null
@@ -242,28 +231,14 @@ fun IbudaoaApp(
         DiagnosticStore.CURRENT_CAPTURE_REVISION, state.capture.active, state.mapKeyAvailable,
         state.mapConsent, roads?.report?.phase, state.busy,
         roads?.report?.reviewRevision ?: io.github.ibudaoa.roads.RoadBatchReport.CURRENT_REVIEW_REVISION,
-        roads?.ready == true, state.locationGranted)
+        roads?.ready == true)
     LaunchedEffect(showWarmup, foreground, state.loaded, state.capture.active, state.capturedConfig, state.captureRevision,
-        state.busy, state.mapKeyAvailable, state.mapConsent, state.locationGranted, state.locationStartupPending, state.roadReport, state.certificateSetup, state.preparationError,
+        state.busy, state.mapKeyAvailable, state.mapConsent, state.roadReport, state.certificateSetup, state.preparationError,
         state.preparationCompleted, state.accountStorageLoaded, accountReadReady, state.accountSession.phase, roads, batteryPassed) {
-        if (showWarmup && accountReadReady && state.loaded && !state.locationStartupPending && foreground && !state.busy && !state.capture.active && state.capture.phase != CapturePhase.ERROR &&
-            state.capturedConfig && state.captureRevision == DiagnosticStore.CURRENT_CAPTURE_REVISION &&
-            !needsCertificateSetup(state.certificateSetup, state.capturedConfig, state.certificateTrusted, false) &&
-            (automaticStep == PreparationStep.ENABLE_LOCATION ||
-                automaticStep == PreparationStep.MAP_UNAVAILABLE && (!state.locationGranted || !state.mapConsent))) {
-            if (state.locationGranted) {
-                if (!state.mapConsent) onMapConsent(true)
-            } else if (!attemptedLocation) {
-                attemptedLocation = true
-                if (locationPermission.canRequestAutomatically) locationPermission.request()
-            }
-        } else if (accountReadReady && roads != null && (showWarmup || state.preparationCompleted) && WarmupPolicy.ready(state) && foreground && state.locationGranted && state.mapConsent &&
+        if (accountReadReady && roads != null && (showWarmup || state.preparationCompleted) && WarmupPolicy.ready(state) && foreground && state.mapConsent &&
             !state.busy && !state.capture.active && state.capture.phase != CapturePhase.ERROR &&
             !needsCertificateSetup(state.certificateSetup, state.capturedConfig, state.certificateTrusted, false)) {
-            if (finishAfterLocation && state.mapKeyAvailable && roads.ready && batteryPassed) {
-                finishAfterLocation = false
-                showWarmup = false
-            } else if (automaticStep == PreparationStep.CHECK_ROADS && (!showWarmup || batteryPassed) && !WarmupPolicy.needsLogin(state) && attemptedRoadScope != roadScopeKey && state.preparationError == null &&
+            if (automaticStep == PreparationStep.CHECK_ROADS && (!showWarmup || batteryPassed) && !WarmupPolicy.needsLogin(state) && attemptedRoadScope != roadScopeKey && state.preparationError == null &&
                 roads.report?.phase !in setOf(RoadBatchPhase.FAILED, RoadBatchPhase.INTERRUPTED)) {
                 attemptedRoadScope = roadScopeKey
                 onAcknowledgePreparation()
@@ -273,7 +248,7 @@ fun IbudaoaApp(
 
     val updateNotice = state.pendingUpdateNotice
     val warmupPending = warmupReason != null && handledWarmupReason != warmupReason.name
-    val canShowUpdateNotice = foreground && state.loaded && !state.locationStartupPending &&
+    val canShowUpdateNotice = foreground && state.loaded &&
         !state.automaticRestoring && !state.automaticRun.blocksExternalUi && !state.capture.active &&
         !state.automaticRun.manualConfirmationAvailable &&
         state.automaticRun.verification != AutomaticVerificationState.VERIFYING &&
@@ -460,13 +435,12 @@ fun IbudaoaApp(
                     if (state.accountSession.available) onVerifyAccount() else onReconnect()
                     return@WarmupDialog
                 }
-                if (!WarmupPolicy.needsLogin(state) && state.mapKeyAvailable && state.locationGranted && state.mapConsent && roads?.ready == true && !state.busy && !state.capture.active && state.capture.phase != CapturePhase.ERROR &&
+                if (!WarmupPolicy.needsLogin(state) && state.mapKeyAvailable && state.mapConsent && roads?.ready == true && !state.busy && !state.capture.active && state.capture.phase != CapturePhase.ERROR &&
                     state.capturedConfig && state.captureRevision == DiagnosticStore.CURRENT_CAPTURE_REVISION) {
                     showWarmup = false
-                } else if (!WarmupPolicy.needsLogin(state) && state.capturedConfig && !state.capture.active && (!state.locationGranted || !state.mapConsent) &&
+                } else if (!WarmupPolicy.needsLogin(state) && state.capturedConfig && !state.capture.active && (!state.mapConsent) &&
                     !needsCertificateSetup(state.certificateSetup, state.capturedConfig, state.certificateTrusted, false)) {
-                    if (state.locationGranted) onMapConsent(true)
-                    else { attemptedLocation = true; locationPermission.request() }
+                    onMapConsent(true)
                 } else {
                     attemptedRoadScope = roadScopeKey
                     onAcknowledgePreparation()
@@ -490,9 +464,6 @@ fun IbudaoaApp(
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(if (config == null) "尚未取得配置。" else if (state.capturedConfig) "来源：官方响应采集，规则与道路仍待核对" else "来源：本地导入，尚未验证")
-                    state.locationDiagnostics?.let { check ->
-                        Text("前台定位：${check.label}；收到 ${check.callbacks} 次回调，通过 ${check.accepted} 次。")
-                    }
                     if (config != null) {
                         Text("时段规则：${config.ruleCount} 组\n候选点：${config.candidateCount} 个")
                         state.routeResult?.let { route ->
@@ -692,7 +663,7 @@ internal fun MapPage(
                     ?: state.gapEvidence?.let { Text("已保存 ${it.records.size} 处道路间隔结果，可继续检查或导出。") }
                 state.previewSummary?.takeIf { !runningPage || it.phase != PreviewPhase.DRAFT }?.let { preview ->
                     Text(if (preview.phase == PreviewPhase.DRAFT) "${if (state.localPreview?.route != null) "本地草稿" else "上次本地预览"}约 ${String.format(Locale.ROOT,"%.2f",(preview.routeMeters ?: 0.0)/1000)} km · 拟定 ${preview.selectedCount} 个点"
-                        else preview.pointProblem?.label ?: preview.problem?.label ?: "正在检查当前位置和道路接入")
+                        else preview.pointProblem?.label ?: preview.problem?.label ?: "正在规划路线")
                 }
                 Spacer(Modifier.height(22.dp))
                 if (runningPage) {
@@ -1080,7 +1051,7 @@ internal fun WarmupDialog(state: AppState, onContinue: () -> Unit, onDismiss: ()
     val accountBusy = state.accountSession.phase in setOf(AccountSessionPhase.CONNECTING, AccountSessionPhase.CHECKING)
     val accountReady = !certificateStep && !capture.active && !needsCapture &&
         capture.phase != CapturePhase.ERROR && !awaitingAccount
-    val locationStep = accountReady && (!state.locationGranted || !state.mapConsent)
+    val locationStep = accountReady && (!state.mapConsent)
     val batteryStep = accountReady && !locationStep && !state.batteryUnrestricted && !batterySkipped
     val roadStep = accountReady && !locationStep && !batteryStep
     val mapKeyAction = roadStep && (!state.mapKeyAvailable ||
@@ -1108,7 +1079,7 @@ internal fun WarmupDialog(state: AppState, onContinue: () -> Unit, onDismiss: ()
         roadStep && state.roadProviderFailure == RoadLinkFailure.QUOTA -> "高德配额不足，请稍后重试。"
         roadStep && state.roadProviderFailure == RoadLinkFailure.NETWORK -> "无法连接高德，请检查网络后重试。"
         batteryStep -> "省电策略设置为无限制后才可以后台运行"
-        locationStep -> "开启定位"
+        locationStep -> "启用校园地图"
         WarmupPolicy.needsLogin(state) -> "登录已失效，请重新登录"
         failed -> state.preparationError ?: if (roads?.phase == RoadBatchPhase.INTERRUPTED) "道路核对已中断，请重试。" else "道路核对未完成，请重试。"
         ready -> "道路核对完成"
@@ -1122,7 +1093,7 @@ internal fun WarmupDialog(state: AppState, onContinue: () -> Unit, onDismiss: ()
             CertificateSetupPhase.IDLE -> "去设置"
             else -> "开始配置"
         }
-        locationStep -> "开启定位"
+        locationStep -> "启用校园地图"
         WarmupPolicy.needsLogin(state) -> "重新登录"
         awaitingAccount -> when {
             accountBusy -> "正在读取账号…"
@@ -1173,7 +1144,7 @@ internal fun WarmupDialog(state: AppState, onContinue: () -> Unit, onDismiss: ()
                         Text("1.允许临时VPN\n\n2.在乐跑界面（就是那个大鸟的界面）停几秒\n\n3.等待自动跳转回来",
                             style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     } else if (locationStep) {
-                        Text("开启定位", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text("启用校园地图", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         val uriHandler = LocalUriHandler.current
                         TextButton(onClick = { runCatching { uriHandler.openUri("https://lbs.amap.com/pages/privacy/") } }) {
                             Text("查看高德隐私政策")
@@ -1233,7 +1204,7 @@ private fun formatPace(seconds: Int): String = String.format(Locale.ROOT, "%d′
 
 @Composable
 private fun Stepper(current: Int, batteryComplete: Boolean = true) {
-    val labels = listOf("授权准备", "连接账号", "开启定位", "熄屏显示", "运行准备")
+    val labels = listOf("授权准备", "连接账号", "启用校园地图", "熄屏显示", "运行准备")
     val colors = MaterialTheme.colorScheme
     Box(Modifier.fillMaxWidth()) {
         Canvas(Modifier.fillMaxWidth().height(36.dp)) {

@@ -13,6 +13,7 @@ enum class PreviewProblem(val label: String) {
     LOCATION_REQUIRED("请等待新鲜、准确的前台定位"), CONTEXT_CHANGED("配置或道路已变化，请重新预览"),
     RULES_UNAVAILABLE("当前规则尚未就绪或不在适用时段"), FACE_UNSUPPORTED("当前核验要求尚未适配"),
     POINT_SELECTION("当前无法按规则拟定点位"), ORIGIN_ACCESS_UNAVAILABLE("当前位置暂不能接入已有道路，请检查位置与道路距离"),
+    SEARCH_LIMIT("路线规划未完成，请重试"),
     POSITION_CHANGED("位置已变化，请重新核对起点连接"), ROUTE_UNAVAILABLE("当前道路尚不能生成满足要求的完整草稿"),
 }
 enum class PreviewPhase { REVIEW_ORIGIN, DRAFT, BLOCKED }
@@ -32,9 +33,13 @@ data class LocalPreviewSummary(
     val routeMeters: Double? = null, val problem: PreviewProblem? = null,
     val pointProblem: PointSelectionProblem? = null, val routeProblem: RoutePlanProblem? = null,
 )
+enum class RouteFailureStage { NO_CANDIDATES, POINT_SELECTION, UNREACHABLE, ROUTE_RULES, EXECUTION_CHECK }
+
 sealed interface PreviewPreparation {
     data class Ready(val preview: LocalRoutePreview) : PreviewPreparation
-    data class Blocked(val problem: PreviewProblem, val pointProblem: PointSelectionProblem? = null) : PreviewPreparation
+    data class Blocked(val problem: PreviewProblem, val pointProblem: PointSelectionProblem? = null,
+        val retainedPoints: PointSelectionCache? = null, val candidateCount: Int? = null,
+        val failureStage: RouteFailureStage? = null) : PreviewPreparation
 }
 
 object LocalRoutePreviewEngine {
@@ -73,15 +78,93 @@ object LocalRoutePreviewEngine {
         return PreviewPreparation.Ready(LocalRoutePreview(proposal,points,GraphGeometryIdentity.of(graph)))
     }
 
+    fun prepareOnRoad(
+        config: DiagnosticConfig, captured: Boolean, graph: ObservedRoadGraph,
+        cached: PointSelectionCache?, now: Instant, zone: ZoneId, distance: PlatformDistance,
+        validate: (FixedPointRoute) -> RouteFailureStage? = { null },
+    ): PreviewPreparation {
+        if (!captured) return PreviewPreparation.Blocked(PreviewProblem.CONTEXT_CHANGED)
+        if (config.stageVerification !in setOf(StageVerification.SKIPPED_EMPTY, StageVerification.DISABLED))
+            return PreviewPreparation.Blocked(PreviewProblem.FACE_UNSUPPORTED)
+        val calendar = CalendarReviewer.review(config, now, zone)
+        if (calendar.termPosition != TermPosition.WITHIN || calendar.currentTimeRule != CurrentTimeRule.UNIQUE)
+            return PreviewPreparation.Blocked(PreviewProblem.RULES_UNAVAILABLE)
+        val local = now.atZone(zone)
+        val policy = runCatching { PointPolicyFactory.create(config, local.toLocalTime().toSecondOfDay(), distance.implementationId) }
+            .getOrElse { return PreviewPreparation.Blocked(PreviewProblem.POINT_SELECTION) }
+        val outgoing = graph.edges.groupBy { it.fromId }
+        val starts = graph.edges.mapNotNull { edge ->
+            edge.points.firstOrNull()?.takeIf { edge.points.size >= 2 && edge.fromId in graph.nodes }
+                ?.let { edge.fromId to it }
+        }.distinct()
+        fun reachableFrom(start: String): Set<String> {
+            val reached = mutableSetOf(start)
+            val pending = ArrayDeque(listOf(start))
+            while (pending.isNotEmpty()) {
+                for (edge in outgoing[pending.removeFirst()].orEmpty()) {
+                    if (reached.add(edge.toId)) pending.addLast(edge.toId)
+                }
+            }
+            return reached
+        }
+        val reachable = starts.map { it.first }.distinct().associateWith(::reachableFrom)
+        val candidates = starts.sortedWith(compareByDescending<Pair<String, CampusCoordinate>> {
+            start -> policy.candidates.count { it.id in reachable.getValue(start.first) }
+        }.thenBy { it.first }.thenBy { it.second.latitude }.thenBy { it.second.longitude })
+        var selected: PointSelectionCache? = null
+        var searchLimited = false
+        var stage = if (candidates.isEmpty()) RouteFailureStage.NO_CANDIDATES else RouteFailureStage.POINT_SELECTION
+        fun recordFailure(failure: RouteFailureStage) { stage = maxOf(stage, failure) }
+        for ((id, coordinate) in candidates) {
+            val eligible = policy.candidates.mapNotNull { candidate ->
+                val meters = distance.meters(coordinate, candidate.coordinate)
+                (candidate.id to meters).takeIf { meters.isFinite() && meters >= policy.minimumOriginDistanceMeters }
+            }
+            if (eligible.count { it.second <= policy.maximumRankDistanceMeters } < policy.count) continue
+            val origin = PlatformOrigin(coordinate)
+            if (selected == null) {
+                // Cached point refresh depends on the planning origin, never on device movement.
+                selected = when (val result = PointSelectionEngine(distance).resolve(
+                    policy, graph.scope.connectionEpoch, local.toLocalDate(), origin, cached,
+                )) {
+                    is PointResolution.Reused -> result.cache
+                    is PointResolution.Selected -> result.cache
+                    is PointResolution.Blocked -> continue
+                }
+            }
+            recordFailure(RouteFailureStage.UNREACHABLE)
+            val points = selected.copy(origin = origin)
+            if (points.selectedIds.any { point -> point !in reachable.getValue(id) || eligible.none { it.first == point } }) continue
+            val proposal = OriginRoadProposalBuilder.create(graph, coordinate, distance) ?: continue
+            val result = RouteDraftBuilder.build(config, true, points, graph, distance.implementationId, now, zone, distance, roadStartId = id)
+            if (result is RoutePlanResult.Blocked) {
+                searchLimited = searchLimited || result.problem == RoutePlanProblem.SEARCH_LIMIT
+                if (result.problem !in setOf(RoutePlanProblem.START_NOT_ON_ROAD, RoutePlanProblem.NO_OBSERVED_ROUTE))
+                    recordFailure(RouteFailureStage.ROUTE_RULES)
+                continue
+            }
+            val route = (result as RoutePlanResult.Draft).route.copy(automaticRoadOrigin = true)
+            val rejected = validate(route)
+            if (rejected == null) return PreviewPreparation.Ready(LocalRoutePreview(proposal, points, proposal.graphIdentity, route))
+            recordFailure(rejected)
+        }
+        return PreviewPreparation.Blocked(
+            if (searchLimited) PreviewProblem.SEARCH_LIMIT else PreviewProblem.ROUTE_UNAVAILABLE, retainedPoints = selected,
+            candidateCount = candidates.size, failureStage = stage,
+        )
+    }
+
     fun reviewProblem(config: DiagnosticConfig, captured: Boolean, graph: ObservedRoadGraph,
         preview: LocalRoutePreview, fix: DisplayFix?, now: Instant, elapsed: Long, zone: ZoneId,
         distance: PlatformDistance): PreviewProblem? {
         if (!captured || distance.implementationId != WalkingRoadReviewer.DISTANCE) return PreviewProblem.CONTEXT_CHANGED
-        if (!fresh(fix,elapsed)) return PreviewProblem.LOCATION_REQUIRED
+        if (preview.route?.automaticRoadOrigin != true && !fresh(fix,elapsed)) return PreviewProblem.LOCATION_REQUIRED
         if (preview.proposal.scope != graph.scope || preview.graphIdentity != GraphGeometryIdentity.of(graph))
             return PreviewProblem.CONTEXT_CHANGED
-        val movement=runCatching { distance.meters(preview.proposal.origin,fix!!.coordinate) }.getOrNull()
-        if (movement == null || !movement.isFinite() || movement < 0 || movement > 5.0) return PreviewProblem.POSITION_CHANGED
+        if (preview.route?.automaticRoadOrigin != true) {
+            val movement=runCatching { distance.meters(preview.proposal.origin,fix!!.coordinate) }.getOrNull()
+            if (movement == null || !movement.isFinite() || movement < 0 || movement > 5.0) return PreviewProblem.POSITION_CHANGED
+        }
         val calendar=CalendarReviewer.review(config,now,zone)
         if (calendar.termPosition != TermPosition.WITHIN || calendar.currentTimeRule != CurrentTimeRule.UNIQUE)
             return PreviewProblem.RULES_UNAVAILABLE
@@ -96,6 +179,10 @@ object LocalRoutePreviewEngine {
         fun blocked(p: PreviewProblem) = null to LocalPreviewSummary(graph.scope,PreviewPhase.BLOCKED,
             preview.points.selectedIds.size,problem=p)
         reviewProblem(config,captured,graph,preview,fix,now,elapsed,zone,distance)?.let { return blocked(it) }
+        preview.route?.takeIf { it.automaticRoadOrigin }?.let { route ->
+            return preview to LocalPreviewSummary(graph.scope, PreviewPhase.DRAFT, preview.points.selectedIds.size,
+                routeMeters = route.upperDistanceMeters)
+        }
         // Preserve the selection's original refresh anchor; use the reviewed position only for this route calculation.
         val result = RouteDraftBuilder.build(config,captured,preview.points.copy(origin=PlatformOrigin(preview.proposal.origin)),
             graph,distance.implementationId,now,zone,distance,ReviewedOriginAccess.approve(preview.proposal))

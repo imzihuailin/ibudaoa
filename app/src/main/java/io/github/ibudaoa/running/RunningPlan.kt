@@ -26,7 +26,7 @@ enum class RunningPlanProblem(val label:String) {
 }
 data class RunningPlanSummary(val phase:RunningPlanPhase=RunningPlanPhase.IDLE,val problem:RunningPlanProblem?=null,
     val distanceMeters:Int?=null,val paceSecondsPerKm:Int?=null,val durationSeconds:Int?=null,val pointCount:Int?=null,
-    val accessDistanceMeters:Int?=null,val failureStage:String?=null,val note:String?=null)
+    val accessDistanceMeters:Int?=null,val failureStage:String?=null,val note:String?=null, val routeCandidateCount: Int? = null)
 internal class RunningPlan(val route:FixedPointRoute,val targetPaceSecondsPerKm:Int,val durationSeconds:Int,
     val rule:CampusTimeRule,val plannedDate:java.time.LocalDate)
 object RunningPlanRules {
@@ -54,7 +54,7 @@ object RunningPlanRules {
         val rule=ConfigurationReviewer.review(config).uniqueTimeRule(second) ?: return blocked(RunningPlanProblem.SCHOOL_RULES)
         val candidates=ConfigurationReviewer.review(config).candidates ?: return blocked(RunningPlanProblem.SCHOOL_RULES)
         val expectedScope=runCatching { io.github.ibudaoa.roads.CandidateRoadRequest.create(config,route.scope.connectionEpoch,candidates[0].id,candidates[1].id).scope }.getOrNull()
-        if(route.scope!=expectedScope || !route.includesReviewedOrigin || route.legs.isEmpty() ||
+        if(route.scope!=expectedScope || !(route.includesReviewedOrigin || route.automaticRoadOrigin) || route.legs.isEmpty() ||
             route.selectedIds.size!=rule.requiredCheckIns || route.selectedIds.distinct().size!=route.selectedIds.size ||
             route.visitedOrder.toSet()!=route.selectedIds.toSet()) return blocked(RunningPlanProblem.PLAN_FAILED)
         if(!route.lowerDistanceMeters.isFinite() || !route.upperDistanceMeters.isFinite() || route.lowerDistanceMeters<=0 || route.upperDistanceMeters<route.lowerDistanceMeters)

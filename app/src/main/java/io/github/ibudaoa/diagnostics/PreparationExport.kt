@@ -76,6 +76,7 @@ object PreparationExport {
             }) }
             runningPlan?.let { plan -> put("running_plan",buildJsonObject {
                 put("phase",plan.phase.name);plan.problem?.let { put("problem",it.name) }
+                plan.routeCandidateCount?.let { put("route_candidate_count", it) }
                 plan.failureStage?.takeIf { it.matches(Regex("[A-Z_]{1,80}")) }?.let { put("failure_stage",it) }
                 put("was_generated",plan.distanceMeters!=null && plan.paceSecondsPerKm!=null && plan.durationSeconds!=null && plan.pointCount!=null)
                 plan.distanceMeters?.takeIf { it in 1..1_000_000 }?.let { put("distance_meters",it) }

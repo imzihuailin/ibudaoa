@@ -93,9 +93,6 @@ data class AppState(
     val accountSession:AccountSessionSnapshot=AccountSessionSnapshot(),
     val runningPlanSummary:RunningPlanSummary=RunningPlanSummary(),
     val mapConsent: Boolean = false,
-    val locationGranted: Boolean = false,
-    val locationCheckCycle: Int = 0,
-    val locationStartupPending: Boolean = true,
     val connectionEpoch: Long = 0,
     val captureRevision: Int = 0,
     val capturedAtEpochSecond: Long = 0,
@@ -355,7 +352,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         mutableState.update { it.copy(localPreview=null,runningPlanSummary=RunningPlanSummary(RunningPlanPhase.BLOCKED,failureStage=runPreparationStage,note=note)) }
     }
     fun prepareRunningPlan(lifecycle:Lifecycle) {
-        if (!hasPreciseLocation()) return showMessage("未获得定位权限")
         if(!automaticJournalChecked)return showMessage("正在恢复本地任务状态，请稍后继续。")
         if(automaticTaskOpen())return blockRunningPlan(RunningPlanProblem.TASK_STATE)
         automaticController=null
@@ -436,43 +432,41 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch blockRunningPlan(RunningPlanProblem.PLAN_FAILED)
                 val zone=ZoneId.of("Asia/Shanghai")
                 RunningPlanRules.problem(config,Instant.now(),zone)?.let { return@launch blockRunningPlan(it) }
-                mutableState.update { it.copy(runningPlanSummary=RunningPlanSummary(RunningPlanPhase.WAITING_LOCATION)) }
-                runPreparationStage="LOCATION"
-                val located=withTimeout(20_000) { state.first { current -> current.displayFix?.let { fix ->
-                    fix.accuracyMeters<=50 && SystemClock.elapsedRealtime()-fix.receivedElapsedMillis in 0..15_000
-                }==true } }
-                if(!AccountSessionRuntime.session.isCurrent(grant,Instant.now().epochSecond)) return@launch blockRunningPlan(RunningPlanProblem.ONLINE_EXPIRED)
-                val policy=runCatching { io.github.ibudaoa.domain.PointPolicyFactory.create(config,
-                    Instant.now().atZone(zone).toLocalTime().toSecondOfDay(),AmapDistance().implementationId) }.getOrNull()
-                    ?: return@launch blockRunningPlan(RunningPlanProblem.SCHOOL_RULES)
-                val cached=initial.previewPoints?.takeIf { it.scope.policyFingerprint==policy.fingerprint && it.scope.schoolId==policy.schoolId &&
-                    it.scope.termId==policy.termId && it.scope.zoneId==policy.zoneId }?.copy(scope=policy.scope(graph.scope.connectionEpoch))
-                    ?: state.value.previewPoints
+                runPreparationStage="ROUTE"
                 mutableState.update { it.copy(runningPlanSummary=RunningPlanSummary(RunningPlanPhase.CONNECTING_ROUTE)) }
-                runPreparationStage="ACCESS_ROUTE"
-                val target=OriginRoadProposalBuilder.queryTarget(graph,located.displayFix!!.coordinate,AmapDistance())
-                    ?: return@launch blockRunningPlan(RunningPlanProblem.PLAN_FAILED)
-                val access=if(target.gapMeters<=OriginRoadProposalBuilder.MAX_GAP_METERS)
-                    OriginRoadProposalBuilder.create(graph,target.origin,AmapDistance())
-                else {
-                    val paths=AmapWalkingRoadSource(getApplication()).probeAccess(target.origin,target.roadPoint,true,lifecycle)
-                    OriginRoadProposalBuilder.routed(graph,target,paths,AmapDistance())
-                } ?: return@launch blockRunningPlan(RunningPlanProblem.PLAN_FAILED)
-                runPreparationStage="GRAPH_REVISION"
-                if(state.value.config!=config || state.value.roadGraph!==graph) return@launch blockRunningPlan(RunningPlanProblem.CONFIGURATION_CHANGED)
-                val result=withContext(Dispatchers.Default) { LocalRoutePreviewEngine.prepare(config,true,graph,state.value.displayFix,
-                    cached,Instant.now(),SystemClock.elapsedRealtime(),zone,AmapDistance(),access) }
+                val cached = state.value.previewPoints ?: initial.previewPoints
+                val now = Instant.now()
+                val result = withContext(Dispatchers.Default) {
+                    LocalRoutePreviewEngine.prepareOnRoad(config, true, graph, cached, now, zone, AmapDistance()) {
+                        val plan = RunningPlanRules.create(config, it, now, zone).first
+                        when {
+                            plan == null -> io.github.ibudaoa.preview.RouteFailureStage.ROUTE_RULES
+                            runCatching { executionTimeline(config, plan) }.isFailure -> io.github.ibudaoa.preview.RouteFailureStage.EXECUTION_CHECK
+                            else -> null
+                        }
+                    }
+                }
+                if (state.value.config != config || state.value.roadGraph !== graph)
+                    return@launch blockRunningPlan(RunningPlanProblem.CONFIGURATION_CHANGED)
                 when(result) {
                     is PreviewPreparation.Ready -> {
                         runGrant=grant
                         mutableState.update { it.copy(localPreview=result.preview,previewPoints=result.preview.points) }
                         buildValidatedPreview()
                     }
-                    is PreviewPreparation.Blocked -> blockRunningPlan(when(result.problem) {
-                        PreviewProblem.LOCATION_REQUIRED,PreviewProblem.POSITION_CHANGED -> RunningPlanProblem.LOCATION
-                        PreviewProblem.POINT_SELECTION -> RunningPlanProblem.POINT_SELECTION
-                        else -> RunningPlanProblem.PLAN_FAILED
-                    })
+                    is PreviewPreparation.Blocked -> {
+                        result.failureStage?.let { runPreparationStage = it.name }
+                        result.retainedPoints?.let { points -> mutableState.update { it.copy(previewPoints = points) } }
+                        if (result.problem == PreviewProblem.ROUTE_UNAVAILABLE)
+                            blockRunningPlan("当前校园道路无法生成可用路线")
+                        else if (result.problem == PreviewProblem.SEARCH_LIMIT)
+                            blockRunningPlan(result.problem.label)
+                        else blockRunningPlan(if (result.problem == PreviewProblem.POINT_SELECTION)
+                            RunningPlanProblem.POINT_SELECTION else RunningPlanProblem.PLAN_FAILED)
+                        mutableState.update { it.copy(runningPlanSummary = it.runningPlanSummary.copy(
+                            routeCandidateCount = result.candidateCount,
+                        )) }
+                    }
                 }
             } catch(_:kotlinx.coroutines.TimeoutCancellationException) { blockRunningPlan(when(state.value.runningPlanSummary.phase) {
                 RunningPlanPhase.WAITING_LOCATION -> RunningPlanProblem.LOCATION
@@ -484,6 +478,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             catch(_:Exception) { blockRunningPlan(RunningPlanProblem.CONFIGURATION_CHANGED) }
             finally { mutableState.update { it.copy(busy=false) };runPreparationJob=null }
         }
+    }
+
+    private fun executionTimeline(config: DiagnosticConfig, plan: RunningPlan): AutomaticRouteRun {
+        val candidates=io.github.ibudaoa.domain.ConfigurationReviewer.review(config).candidates ?: error("Unknown points")
+        val points=candidates.filter { it.id in plan.route.selectedIds }.associate { it.id to it.coordinate }
+        val radius=ClientCheckpointRadius.meters(config) ?: error("Unknown checkpoint rule")
+        return AutomaticRouteRun(plan.route,points,radius,AmapDistance(),plan.targetPaceSecondsPerKm)
     }
 
     private fun automaticTaskOpen():Boolean = automaticJournalPending || automaticController?.summary?.let {
@@ -573,7 +574,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val now=Instant.now()
             if(!accountForeground || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
                 !AccountSessionRuntime.session.isCurrent(grant,now.epochSecond))return RunningPlanProblem.ONLINE_EXPIRED
-            if(!hasPreciseLocation())return RunningPlanProblem.LOCATION
             val currentGraph=current.roadGraph ?: return RunningPlanProblem.PLAN_FAILED
             if(current.config!=config || currentGraph.scope!=graph.scope || current.localPreview!==reviewed ||
                 current.previewPoints?.selectedIds!=selected.selectedIds || config!=RunningRoadSnapshot.canonical(grant.config))
@@ -600,10 +600,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         automaticJob=viewModelScope.launch {
             var created:RunTaskLedger?=null
             try {
-                val candidates=io.github.ibudaoa.domain.ConfigurationReviewer.review(config).candidates ?: error("Unknown points")
-                val points=candidates.filter { it.id in plan.route.selectedIds }.associate { it.id to it.coordinate }
-                val radius=ClientCheckpointRadius.meters(config) ?: error("Unknown checkpoint rule")
-                val timeline=AutomaticRouteRun(plan.route,points,radius,AmapDistance(),plan.targetPaceSecondsPerKm)
+                val timeline = executionTimeline(config, plan)
                 val account=AccountSessionRuntime.session.runAccountId() ?: error("Account not ready")
                 val ledger=RunTaskLedger.create(automaticJournal,account,plan.route.scope.schoolId,
                     plan.route.scope.termId,plan.route.scope.zoneId,plan.route.selectedIds,true,grant.executionRequirements.gyroscopeRequired==true)
@@ -1051,8 +1048,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         previewJob = viewModelScope.launch {
             try {
                 val result = withContext(Dispatchers.Default) {
-                    LocalRoutePreviewEngine.prepare(config,snapshot.capturedConfig,graph,snapshot.displayFix,
-                        snapshot.previewPoints,Instant.now(),SystemClock.elapsedRealtime(),ZoneId.of("Asia/Shanghai"),AmapDistance())
+                    LocalRoutePreviewEngine.prepareOnRoad(config,snapshot.capturedConfig,graph,
+                        snapshot.previewPoints,Instant.now(),ZoneId.of("Asia/Shanghai"),AmapDistance())
                 }
                 if (state.value.config != config || state.value.roadGraph !== graph) return@launch
                 when (result) {
@@ -1146,23 +1143,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             onResult(true)
             showMessage(if (status == MapKeyStatus.RESTART_REQUIRED) status.label else "高德 Key 已保存。")
         }
-    }
-
-    private fun hasPreciseLocation(): Boolean = getApplication<Application>().checkSelfPermission(
-        android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
-
-    fun onLocationStartup() {
-        mutableState.update { it.copy(locationCheckCycle = it.locationCheckCycle + 1, locationStartupPending = true) }
-        refreshLocationPermission()
-    }
-
-    fun acknowledgeLocationStartup() {
-        mutableState.update { it.copy(locationStartupPending = false) }
-    }
-
-    fun refreshLocationPermission() {
-        val granted = hasPreciseLocation()
-        mutableState.update { it.copy(locationGranted = granted) }
     }
 
     fun setMapConsent(agreed: Boolean) = operation("地图授权状态未能保存，请重试。") {
@@ -1363,7 +1343,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val config = snapshot.config ?: return
-        if (!hasPreciseLocation() || !snapshot.mapConsent || !snapshot.mapKeyAvailable || snapshot.capture.active) return
+        if (!snapshot.mapConsent || !snapshot.mapKeyAvailable || snapshot.capture.active) return
         val plan = runCatching { RoadBatchPlan.create(config, snapshot.connectionEpoch) }.getOrNull()
             ?: return mutableState.update { it.copy(preparationError = "当前学校配置暂时无法核对道路，请重试。") }
         CaptureVpnService.stopOwned(getApplication())
