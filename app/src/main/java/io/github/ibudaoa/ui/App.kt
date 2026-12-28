@@ -1,6 +1,5 @@
 package io.github.ibudaoa.ui
 
-import android.widget.Toast
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -234,13 +233,8 @@ fun IbudaoaApp(
         state.automaticRun.verification != AutomaticVerificationState.VERIFYING &&
         !showWarmup && !confirmDamagedTask &&
         !showSettingsMapKey && !warmupPending
-    val context = LocalContext.current
-    val inspecting = LocalInspectionMode.current
-    LaunchedEffect(updateNotice, canShowUpdateNotice) {
-        if (canShowUpdateNotice && updateNotice != null && !inspecting) {
-            Toast.makeText(context, "发现新版本 v$updateNotice", Toast.LENGTH_SHORT).show()
-            onUpdateNoticeShown(updateNotice)
-        }
+    if (canShowUpdateNotice && updateNotice != null) {
+        ReleaseNoticeDialog(updateNotice, state.availableUpdateNotes) { onUpdateNoticeShown(updateNotice) }
     }
 
     if(confirmDamagedTask) {
@@ -591,57 +585,18 @@ internal fun SettingsPage(state: AppState, onExit: () -> Unit, onConnect: () -> 
         val update = state.updateCheck
         var choosingCheckSource by rememberSaveable { mutableStateOf(false) }
         var downloadVersion by rememberSaveable { mutableStateOf<String?>(null) }
-        var downloadSource by remember { mutableStateOf<UpdateSource?>(null) }
-        var downloadError by remember { mutableStateOf<String?>(null) }
-        val version = downloadVersion
-        val selectedDownload = downloadSource
-        LaunchedEffect(version, selectedDownload, foreground, updatesAllowed) {
-            if (!foreground || !updatesAllowed) {
-                downloadSource = null
-                if (!updatesAllowed) {
-                    choosingCheckSource = false
-                    downloadVersion = null
-                }
-                return@LaunchedEffect
-            }
-            if (version == null || selectedDownload == null) return@LaunchedEffect
-            val result = repository?.let {
-                withContext(Dispatchers.IO) {
-                    ReleaseUpdateClient().use { client -> client.resolveDownload(it, selectedDownload, version) }
-                }
-            }
-            val url = result?.url
-            if (url != null && openPage(url)) {
-                downloadVersion = null
-            } else if (url == null) {
-                downloadError = when (result?.phase) {
-                    UpdatePhase.NO_APK -> "${selectedDownload.label} 暂无 v$version 的 APK，可切换来源或稍后重试。"
-                    else -> "无法核对 ${selectedDownload.label} 的 APK，可切换来源或稍后重试。"
-                }
-            }
-            downloadSource = null
-        }
         if (choosingCheckSource && updatesAllowed) {
             UpdateSourceDialog("选择检查更新源", selected = state.updateSource, onDismiss = { choosingCheckSource = false }) {
                 choosingCheckSource = false
                 onCheckUpdates(it)
             }
         }
-        if (version != null && updatesAllowed) {
-            UpdateSourceDialog(
-                title = "选择 v$version 下载源",
-                status = selectedDownload?.let { "正在核对 ${it.label} 的 APK…" } ?: downloadError,
-                enabled = selectedDownload == null,
-                onDismiss = {
-                    downloadVersion = null
-                    downloadSource = null
-                },
-            ) {
-                downloadError = null
-                downloadSource = it
+        downloadVersion?.takeIf { updatesAllowed && foreground }?.let { version ->
+            ReleaseNoticeDialog(version, state.availableUpdateNotes.takeIf { state.availableUpdateVersion == version }) {
+                downloadVersion = null
             }
         }
-        ToolCard("检查更新", "当前版本 ${BuildConfig.VERSION_NAME} · ${state.updateSource.label} · ${update.label}",
+        ToolCard("检查更新", "当前版本 ${BuildConfig.VERSION_NAME} · ${update.source?.label ?: if (update.phase == UpdatePhase.CHECKING) "GitHub / GitCode" else state.updateSource.label} · ${update.label}",
             Icons.Default.Refresh, Icons.Default.Refresh,
             enabled = updatesAllowed && update.phase != UpdatePhase.CHECKING) {
             choosingCheckSource = true
@@ -649,7 +604,6 @@ internal fun SettingsPage(state: AppState, onExit: () -> Unit, onConnect: () -> 
         state.availableUpdateVersion?.let { availableVersion ->
             ToolCard("更新", "v$availableVersion", Icons.Default.Refresh, Icons.AutoMirrored.Filled.OpenInNew,
                 enabled = updatesAllowed) {
-                downloadError = null
                 downloadVersion = availableVersion
             }
         }
@@ -683,6 +637,60 @@ internal fun SettingsPage(state: AppState, onExit: () -> Unit, onConnect: () -> 
                 onClick = onExportFeedback)
         }
 
+    }
+}
+
+@Composable
+private fun ReleaseNoticeDialog(version: String, notes: String?, onDismiss: () -> Unit) {
+    val uriHandler = LocalUriHandler.current
+    var checking by remember(version) { mutableStateOf(false) }
+    var error by remember(version) { mutableStateOf(false) }
+    LaunchedEffect(version, checking) {
+        if (!checking) return@LaunchedEffect
+        val repository = ReleaseRepository.parse(BuildConfig.REPOSITORY_URL)
+        val url = repository?.let {
+            withContext(Dispatchers.IO) {
+                ReleaseUpdateClient().use { client ->
+                    sequenceOf(UpdateSource.GITCODE, UpdateSource.GITHUB)
+                        .firstNotNullOfOrNull { source -> client.resolveDownload(it, source, version).url }
+                }
+            }
+        }
+        checking = false
+        if (url != null && runCatching { uriHandler.openUri(url) }.isSuccess) onDismiss()
+        else error = true
+    }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp)
+                .widthIn(max = 560.dp).fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("发现新版本", style = MaterialTheme.typography.titleLarge)
+                Text("当前版本 v${BuildConfig.VERSION_NAME} · 新版本 v$version",
+                    style = MaterialTheme.typography.bodyMedium)
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    (notes ?: "暂无更新说明").lineSequence().forEach { line ->
+                        val heading = line.startsWith("#")
+                        val text = when {
+                            heading -> line.trimStart('#').trimStart()
+                            line.startsWith("- ") || line.startsWith("* ") -> "• " + line.drop(2)
+                            else -> line
+                        }
+                        Text(text, style = if (heading) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                if (error) Text("无法打开下载，请稍后重试。", color = MaterialTheme.colorScheme.error)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                    TextButton(onClick = onDismiss) { Text("稍后更新") }
+                    Button(onClick = { error = false; checking = true }, enabled = !checking) {
+                        Text(if (checking) "正在核对…" else "更新")
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -878,7 +886,7 @@ internal fun WarmupDialog(state: AppState, onContinue: () -> Unit, onDismiss: ()
                 }
                 Spacer(Modifier.height(20.dp))
                 if (batteryStep) {
-                    val context = androidx.compose.ui.platform.LocalContext.current
+                    val context = LocalContext.current
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         androidx.compose.material3.OutlinedButton(onClick = onSkipBattery, modifier = Modifier.weight(1f).heightIn(min = 56.dp)) { Text("跳过") }
                         Button(onClick = { io.github.ibudaoa.running.BackgroundPolicy.openSettings(context) },

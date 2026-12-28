@@ -9,6 +9,7 @@ import javax.net.ssl.HttpsURLConnection
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
@@ -56,6 +57,7 @@ data class UpdateSummary(
     val phase: UpdatePhase = UpdatePhase.IDLE,
     val version: String? = null,
     val source: UpdateSource? = null,
+    val notes: String? = null,
 ) {
     val label: String get() = when (phase) {
         UpdatePhase.IDLE -> "点击检查新版本"
@@ -66,6 +68,25 @@ data class UpdateSummary(
         UpdatePhase.INTERRUPTED -> "检查已暂停，点击重试"
         UpdatePhase.NOT_CONFIGURED -> "更新源尚未配置"
         UpdatePhase.NO_APK -> "暂无可下载的发行版"
+    }
+}
+
+internal fun selectAutomaticUpdate(results: List<UpdateSummary>, preferred: UpdateSource): UpdateSummary {
+    val available = results.filter { it.phase == UpdatePhase.AVAILABLE && it.version != null }
+    val newest = available.sortedByDescending { it.source == preferred }.reduceOrNull { best, result ->
+        if (ReleaseUpdateDecoder.isNewer(requireNotNull(result.version), requireNotNull(best.version))) result else best
+    }
+    if (newest != null) {
+        val notes = available.firstOrNull {
+            it.version == newest.version && it.source == UpdateSource.GITCODE && it.notes != null
+        }?.notes ?: available.firstOrNull { it.version == newest.version && it.notes != null }?.notes
+        return newest.copy(notes = notes)
+    }
+    return when {
+        results.any { it.phase == UpdatePhase.FAILED || it.phase == UpdatePhase.INTERRUPTED } ->
+            UpdateSummary(UpdatePhase.FAILED)
+        results.any { it.phase == UpdatePhase.CURRENT } -> UpdateSummary(UpdatePhase.CURRENT)
+        else -> UpdateSummary(UpdatePhase.NO_APK)
     }
 }
 
@@ -116,8 +137,9 @@ internal class ReleaseUpdateClient(
 
     fun check(repository: ReleaseRepository, source: UpdateSource, currentVersion: String): UpdateSummary {
         val result = runCatching {
-            val version = findVersion(repository, source, null) ?: return@runCatching UpdateSummary(UpdatePhase.NO_APK)
-            if (ReleaseUpdateDecoder.isNewer(version, currentVersion)) UpdateSummary(UpdatePhase.AVAILABLE, version)
+            val release = findRelease(repository, source, null) ?: return@runCatching UpdateSummary(UpdatePhase.NO_APK)
+            if (ReleaseUpdateDecoder.isNewer(release.version, currentVersion))
+                UpdateSummary(UpdatePhase.AVAILABLE, release.version, notes = release.notes)
             else UpdateSummary(UpdatePhase.CURRENT)
         }
         return when {
@@ -128,22 +150,29 @@ internal class ReleaseUpdateClient(
 
     fun resolveDownload(repository: ReleaseRepository, source: UpdateSource, version: String): UpdateDownload {
         if (ReleaseUpdateDecoder.versionParts(version) == null) return UpdateDownload(UpdatePhase.NO_APK)
-        val result = runCatching { findVersion(repository, source, version) }
+        val result = runCatching { findRelease(repository, source, version) }
         return when {
             synchronized(this) { closed } -> UpdateDownload(UpdatePhase.INTERRUPTED)
             result.isFailure -> UpdateDownload(UpdatePhase.FAILED)
-            result.getOrNull() == version -> UpdateDownload(UpdatePhase.AVAILABLE, repository.downloadUrl(source, version))
+            result.getOrNull()?.version == version -> UpdateDownload(UpdatePhase.AVAILABLE, repository.downloadUrl(source, version))
             else -> UpdateDownload(UpdatePhase.NO_APK)
         }
     }
 
-    private fun findVersion(repository: ReleaseRepository, source: UpdateSource, exactVersion: String?): String? {
+    private data class Release(val version: String, val notes: String?)
+
+    private fun findRelease(repository: ReleaseRepository, source: UpdateSource, exactVersion: String?): Release? {
         val path = exactVersion?.let { "tags/v$it" } ?: "latest"
         val release = (read(repository.releaseApi(source, path), source) ?: return null) as JsonObject
         val version = ReleaseUpdateDecoder.stableVersion(release, source) ?: return null
         if (exactVersion != null && version != exactVersion) return null
         val assets = release["assets"] as JsonArray
-        return version.takeIf { ReleaseUpdateDecoder.hasApk(assets, source, it) }
+        if (!ReleaseUpdateDecoder.hasApk(assets, source, version)) return null
+        val notes = (release["body"] as? JsonPrimitive)?.takeIf { it.isString }
+            ?.content?.lineSequence()?.filterNot { line ->
+                line.trimStart().startsWith("下载 ") && ".apk" in line && "校验文件" in line && ".sha256" in line
+            }?.joinToString("\n")?.trim()?.takeIf { it.isNotEmpty() }
+        return Release(version, notes)
     }
 
     private fun read(url: String, source: UpdateSource): JsonElement? {

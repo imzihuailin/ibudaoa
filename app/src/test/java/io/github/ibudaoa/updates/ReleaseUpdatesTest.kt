@@ -10,6 +10,35 @@ class ReleaseUpdatesTest {
     private val github = UpdateSource.GITHUB
     private val gitcode = UpdateSource.GITCODE
 
+    @Test fun `automatic check chooses newest and prefers configured source on ties`() {
+        val domestic = UpdateSummary(UpdatePhase.AVAILABLE, "1.0.9", gitcode)
+        val remote = UpdateSummary(UpdatePhase.AVAILABLE, "1.0.10", github)
+        assertEquals(remote, selectAutomaticUpdate(listOf(domestic, remote), gitcode))
+        assertEquals(domestic, selectAutomaticUpdate(listOf(remote.copy(version = "1.0.9"), domestic), gitcode))
+    }
+
+    @Test fun `automatic check distinguishes unreachable channels from no update`() {
+        val domestic = UpdateSummary(UpdatePhase.AVAILABLE, "1.0.9", gitcode)
+        val failed = UpdateSummary(UpdatePhase.FAILED, source = github)
+        val current = UpdateSummary(UpdatePhase.CURRENT, source = gitcode)
+        val missing = UpdateSummary(UpdatePhase.NO_APK, source = github)
+        assertEquals(domestic, selectAutomaticUpdate(listOf(failed, domestic), github))
+        assertEquals(UpdatePhase.FAILED, selectAutomaticUpdate(listOf(failed, current), github).phase)
+        assertEquals(UpdatePhase.CURRENT, selectAutomaticUpdate(listOf(missing, current), github).phase)
+        assertEquals(UpdatePhase.NO_APK, selectAutomaticUpdate(listOf(missing, missing.copy(source = gitcode)), github).phase)
+    }
+
+    @Test fun `automatic notes come from the selected version and prefer GitCode`() {
+        val remote = UpdateSummary(UpdatePhase.AVAILABLE, "1.0.10", github, "GitHub notes")
+        val domestic = UpdateSummary(UpdatePhase.AVAILABLE, "1.0.10", gitcode, "GitCode notes")
+        assertEquals("GitCode notes", selectAutomaticUpdate(listOf(remote, domestic), github).notes)
+        assertEquals("GitHub notes", selectAutomaticUpdate(listOf(remote, domestic.copy(notes = null)), gitcode).notes)
+        assertEquals("GitHub notes", selectAutomaticUpdate(listOf(remote, domestic.copy(version = "1.0.9")), gitcode).notes)
+        assertEquals("Release notes", githubCheck(
+            release().decodeToString().replaceFirst("{", """{"body":"Release notes\n\n下载 ibudaoa-1.0.8.apk 安装。安装后可在应用中填写自己的高德 Key。校验文件为 ibudaoa-1.0.8.apk.sha256。",""").encodeToByteArray(),
+        ).notes)
+    }
+
     private fun release(version: String = "1.0.10", asset: String = "ibudaoa-$version.apk",
         state: String = "uploaded", draft: Boolean = false, prerelease: Boolean = false, tag: String = "v$version"
     ) = """{"tag_name":"$tag","draft":$draft,"prerelease":$prerelease,

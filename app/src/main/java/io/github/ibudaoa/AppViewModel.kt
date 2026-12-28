@@ -47,6 +47,8 @@ import kotlinx.coroutines.flow.first
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -67,6 +69,7 @@ import io.github.ibudaoa.updates.ReleaseUpdateDecoder
 import io.github.ibudaoa.updates.UpdatePhase
 import io.github.ibudaoa.updates.UpdateSource
 import io.github.ibudaoa.updates.UpdateSummary
+import io.github.ibudaoa.updates.selectAutomaticUpdate
 
 data class AppState(
     val mapKeyStatus: MapKeyStatus = MapKeyStatus.LOADING,
@@ -124,6 +127,7 @@ data class AppState(
     val updateSource: UpdateSource = UpdateSource.GITCODE,
     val updateCheck: UpdateSummary = UpdateSummary(),
     val availableUpdateVersion: String? = null,
+    val availableUpdateNotes: String? = null,
     val pendingUpdateNotice: String? = null,
 )
 
@@ -142,10 +146,6 @@ private data class RoadComputation(val base: ObservedRoadGraph?, val graph: Obse
 enum class CaptureAction { OPEN_CERTIFICATE_SETTINGS, REQUEST_VPN, OPEN_OFFICIAL, STOP_CAPTURE }
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
-    private companion object {
-        var startupUpdateStarted = false
-    }
-
     private val store = DiagnosticStore(application)
     private val updatePreferences = application.getSharedPreferences("updates", Application.MODE_PRIVATE)
     private val savedUpdateSource = UpdateSource.fromPreference(updatePreferences.getString("check_source", null))
@@ -1713,19 +1713,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if(automaticController==null)recoveryGate.reset()
         resumeAccount()
         mutableState.update { it.copy(session = it.session.onForegroundReturned()) }
-        if (!startupUpdateStarted) {
-            startupUpdateStarted = true
-            requestUpdateCheck(state.value.updateSource, automatic = true)
+        if (automaticUpdateJob == null) {
+            automaticUpdateJob = viewModelScope.launch {
+                updateJob?.join()
+                requestUpdateCheck(state.value.updateSource, automatic = true)
+            }
         }
     }
 
     private var updateJob: Job? = null
+    private var automaticUpdateJob: Job? = null
 
     fun checkUpdates(source: UpdateSource) {
-        if (!accountForeground || state.value.automaticRun.blocksExternalUi || updateJob?.isActive == true) return
+        if (!accountForeground || state.value.automaticRun.blocksExternalUi || updateJob?.isActive == true || automaticUpdateJob?.isActive == true) return
         updatePreferences.edit().putString("check_source", source.name).apply()
         mutableState.update { it.copy(updateSource = source) }
-        requestUpdateCheck(source, automatic = false)
+        updateJob = viewModelScope.launch { requestUpdateCheck(source, automatic = false) }
     }
 
     fun markUpdateNoticeShown(version: String) {
@@ -1734,7 +1737,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun requestUpdateCheck(source: UpdateSource, automatic: Boolean) {
+    private suspend fun requestUpdateCheck(source: UpdateSource, automatic: Boolean) {
         val repository = ReleaseRepository.parse(BuildConfig.REPOSITORY_URL)
         if (repository == null) {
             if (!automatic) {
@@ -1743,25 +1746,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-        mutableState.update { it.copy(updateCheck = UpdateSummary(UpdatePhase.CHECKING, source = source)) }
-        updateJob = viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
+        mutableState.update { it.copy(updateCheck = UpdateSummary(UpdatePhase.CHECKING, source = source.takeUnless { automatic })) }
+        val result = withContext(Dispatchers.IO) {
+            if (automatic) {
+                val results = UpdateSource.entries.map { channel ->
+                    async { ReleaseUpdateClient().use { it.check(repository, channel, BuildConfig.VERSION_NAME) } }
+                }.awaitAll()
+                selectAutomaticUpdate(results, source)
+            } else {
                 ReleaseUpdateClient().use { it.check(repository, source, BuildConfig.VERSION_NAME) }
             }
-            mutableState.update { current ->
-                val found = result.version
-                val previous = current.availableUpdateVersion
-                val newest = if (found != null && (previous == null || ReleaseUpdateDecoder.isNewer(found, previous))) {
-                    found
-                } else previous
-                current.copy(
-                    updateCheck = if (automatic && found == null) UpdateSummary(source = source) else result,
-                    availableUpdateVersion = newest,
-                    pendingUpdateNotice = found ?: current.pendingUpdateNotice,
-                )
-            }
-            if (!automatic && accountForeground && result.phase != UpdatePhase.AVAILABLE) showMessage(result.label)
         }
+        mutableState.update { current ->
+            val found = result.version
+            val previous = current.availableUpdateVersion
+            val newest = when {
+                automatic && result.phase == UpdatePhase.FAILED -> previous
+                automatic -> found
+                found != null && (previous == null || ReleaseUpdateDecoder.isNewer(found, previous)) -> found
+                else -> previous
+            }
+            current.copy(
+                updateCheck = if (automatic && found == null) UpdateSummary(source = source) else result,
+                availableUpdateVersion = newest,
+                availableUpdateNotes = when {
+                    newest == null -> null
+                    found == newest -> result.notes ?: current.availableUpdateNotes.takeIf { previous == newest }
+                    else -> current.availableUpdateNotes
+                },
+                pendingUpdateNotice = if (automatic || found != null) newest else current.pendingUpdateNotice,
+            )
+        }
+        if (!automatic && accountForeground && result.phase != UpdatePhase.AVAILABLE) showMessage(result.label)
     }
 
     fun showMessage(message: String) { viewModelScope.launch { messages.send(message) } }
