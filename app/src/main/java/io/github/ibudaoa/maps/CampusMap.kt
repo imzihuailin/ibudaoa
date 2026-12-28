@@ -61,16 +61,12 @@ fun CampusMap(config: DiagnosticConfig?, consent: Boolean, active: Boolean, road
     showMapInfo: Boolean = true, showDiagnostics: Boolean = false) {
     if (!consent || config == null) return
     val apiKey = MapKeys.current() ?: return
-    val location=LocalForegroundLocation.current
     val context = LocalContext.current
     val darkTheme = isSystemInDarkTheme()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var attempt by remember { mutableIntStateOf(0) }
     var loaded by remember(config, attempt) { mutableStateOf(false) }
     var loadSlow by remember(config, attempt) { mutableStateOf(false) }
-    val locationStatus=location.message
-    val locationCheck=location.diagnostics
-    val permission = LocalLocationPermission.current
     val host = remember(context, config, attempt) {
         if (Build.SUPPORTED_ABIS.none { it == "arm64-v8a" || it == "armeabi-v7a" }) null
         else try {
@@ -101,9 +97,6 @@ fun CampusMap(config: DiagnosticConfig?, consent: Boolean, active: Boolean, road
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) host.resume()
         onDispose { lifecycle.removeObserver(observer); host.destroy() }
     }
-    LaunchedEffect(host,location.fix,active,automaticDisplay) {
-        host?.showFix(location.fix.takeIf { active && !automaticDisplay })
-    }
     Box(modifier.fillMaxSize()) {
         if (host != null) AndroidView(factory = { host.view }, update = {
             host.setNightMode(darkTheme)
@@ -125,18 +118,6 @@ fun CampusMap(config: DiagnosticConfig?, consent: Boolean, active: Boolean, road
                     }
                 }
                 mapStatus?.let { Text(it, color = MaterialTheme.colorScheme.onBackground, style = MaterialTheme.typography.labelSmall) }
-                if (active && host != null && !automaticDisplay) {
-                    if (showMapInfo || locationCheck?.status != LocationCheckStatus.ACCEPTED) {
-                        Text(locationStatus, style = MaterialTheme.typography.labelSmall)
-                    }
-                    if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                        TextButton(onClick = {
-                            permission.request()
-                        }) { Text("允许前台定位") }
-                    } else if (locationCheck?.status != LocationCheckStatus.ACCEPTED) {
-                        TextButton(onClick=location.retry) { Text("立即重试定位") }
-                    }
-                }
                 if (host == null || loadSlow && !loaded) TextButton(onClick = { attempt++ }) { Text("重试地图") }
             }
         }
@@ -186,6 +167,7 @@ private class MapHost(context: Context, config: DiagnosticConfig, initiallyDark:
     private var accuracy: Circle? = null
     private var shownRoadEvidence: RoadEvidenceSnapshot? = null
     private val roads = mutableListOf<Polyline>()
+    private var startMarker: Marker? = null
     private val routeLines = mutableListOf<Polyline>()
     private var shownRoute: FixedPointRoute? = null
     private var shownGap: RoadGap? = null
@@ -267,6 +249,10 @@ private class MapHost(context: Context, config: DiagnosticConfig, initiallyDark:
         if (destroyed || shownRoute == route) return
         routeLines.forEach { it.remove() }; routeLines.clear()
         shownRoute = route
+        startMarker?.remove()
+        startMarker = route?.takeIf { it.automaticRoadOrigin }?.legs?.firstOrNull()?.points?.firstOrNull()?.let {
+            view.map.addMarker(MarkerOptions().position(it.latLng()).title("计划起点"))
+        }
         route?.legs?.forEach { leg ->
             if (leg.points.size >= 2) routeLines.add(view.map.addPolyline(PolylineOptions().addAll(leg.points.map { it.latLng() })
                 .color(palette.route).width(10f)))

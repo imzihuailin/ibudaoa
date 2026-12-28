@@ -17,7 +17,7 @@ class RoadPreparationInputsTest {
         val state = AppState(config = config, connectionEpoch = 1, roadReport = report, capturedConfig = true, captureRevision = 1)
         val inputs = RoadPreparationInputs.from(state)
 
-        assertEquals(inputs, RoadPreparationInputs.from(state.copy(locationGranted = true, busy = true)))
+        assertEquals(inputs, RoadPreparationInputs.from(state.copy(busy = true)))
         assertNotEquals(inputs, RoadPreparationInputs.from(state.copy(connectionEpoch = 2)))
         assertNotEquals(inputs, RoadPreparationInputs.from(state.copy(roadReport = report.copy(phase = RoadBatchPhase.COMPLETE))))
         assertNotEquals(inputs, RoadPreparationInputs.from(state.copy(capturedConfig = false)))

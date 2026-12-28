@@ -7,9 +7,15 @@ import org.junit.Test
 
 class WarmupPolicyTest {
     private val configured = AppState(loaded = true, accountStorageLoaded = true,
-        locationStartupPending = false, preparationCompleted = true, capturedConfig = true,
-        locationGranted = true, mapConsent = true, mapKeyAvailable = true,
+        preparationCompleted = true, capturedConfig = true,
+        mapConsent = true, mapKeyAvailable = true,
         accountSession = AccountSessionSnapshot(phase = AccountSessionPhase.RESTORED, credentialsPersisted = true))
+
+    @Test fun `warmup is ready once preparation and account storage have loaded`() {
+        val initial = AppState(loaded = true, accountStorageLoaded = true)
+        assertTrue(WarmupPolicy.ready(initial))
+        assertEquals(WarmupReason.FIRST_SETUP, WarmupPolicy.reason(initial))
+    }
 
     @Test fun `map key setup waits for a successful current account read`() {
         val accepted = AccountReadResult(AccountReadOutcome.PASSED)
@@ -38,7 +44,6 @@ class WarmupPolicyTest {
     @Test fun `loading orders cannot flash setup or login dialogs`() {
         for (state in listOf(AppState(), configured.copy(loaded = false),
             configured.copy(accountStorageLoaded = false, accountSession = AccountSessionSnapshot()),
-            configured.copy(locationStartupPending = true, locationGranted = false),
             configured.copy(preparationStorageFailed = true, preparationCompleted = false))) {
             assertNull(WarmupPolicy.reason(state))
         }
@@ -58,11 +63,10 @@ class WarmupPolicyTest {
         assertNull(WarmupPolicy.reason(configured.copy(busy = true, preparationError = "暂时网络失败")))
     }
 
-    @Test fun `only missing login or permissions require intervention`() {
+    @Test fun `only missing login or map consent require intervention`() {
         assertEquals(WarmupReason.LOGIN, WarmupPolicy.reason(configured.copy(accountSession =
             AccountSessionSnapshot(phase = AccountSessionPhase.RECONNECT_REQUIRED))))
         assertEquals(WarmupReason.LOGIN, WarmupPolicy.reason(configured.copy(accountSession = AccountSessionSnapshot())))
-        assertEquals(WarmupReason.LOCATION, WarmupPolicy.reason(configured.copy(locationGranted = false)))
         assertEquals(WarmupReason.LOCATION, WarmupPolicy.reason(configured.copy(mapConsent = false)))
     }
 

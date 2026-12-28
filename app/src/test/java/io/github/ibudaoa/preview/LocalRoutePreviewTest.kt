@@ -34,6 +34,47 @@ class LocalRoutePreviewTest {
     private fun prepare(cached:PointSelectionCache?=null,position:DisplayFix?=fix,elapsed:Long=1001)=
         LocalRoutePreviewEngine.prepare(config,true,graph,position,cached,now,elapsed,zone,metric)
 
+    @Test fun `road origin uses offset road endpoints without bridging disconnected geometry`() {
+        val cfg = config.copy(config = buildJsonObject {
+            config.config.forEach { (key, value) -> put(key, value) }
+            put("is_location_white_list", 0)
+            put("run_line_info", buildJsonObject {
+                config.config.getValue("run_line_info").jsonObject.forEach { (key, value) -> put(key, value) }
+                put("log_max_distance", 20)
+            })
+        })
+        val offsetScope = CandidateRoadRequest.create(cfg, 1, "p0", "p1").scope
+        val edges = graph.edges.map { edge ->
+            edge.copy(points = edge.points.map { it.copy(longitude = it.longitude + 0.00001) })
+        }
+        fun roadGraph(roads: List<ObservedRoadEdge>) = ObservedRoadGraph(
+            offsetScope, graph.fingerprint, nodes, roads, emptySet(), emptySet(),
+            endpointProximity = roads.associate { (it.fromId to it.toId) to CheckpointEndpointProximity(true, true) },
+        )
+        val result = LocalRoutePreviewEngine.prepareOnRoad(cfg, true, roadGraph(edges), null, now, zone, metric)
+        val preview = (result as PreviewPreparation.Ready).preview
+        val route = preview.route!!
+        assertEquals(preview.points.origin.coordinate, route.legs.first().points.first())
+        assertFalse(nodes.containsValue(preview.points.origin.coordinate))
+
+        val broken = roadGraph(edges.mapIndexed { index, edge ->
+            edge.copy(points = edge.points.map { it.copy(longitude = it.longitude + index * 0.00001) })
+        })
+        val rejected = LocalRoutePreviewEngine.prepareOnRoad(cfg, true, broken, preview.points, now, zone, metric)
+        assertEquals(PreviewProblem.ROUTE_UNAVAILABLE, (rejected as PreviewPreparation.Blocked).problem)
+        assertEquals(RouteFailureStage.UNREACHABLE, rejected.failureStage)
+    }
+
+    @Test fun `road origin produces and validates a complete plan without a device fix`() {
+        val result = LocalRoutePreviewEngine.prepareOnRoad(config, true, graph, null, now, zone, metric)
+        val preview = (result as PreviewPreparation.Ready).preview
+        val route = preview.route!!
+        assertTrue(route.automaticRoadOrigin)
+        assertEquals(preview.points.origin.coordinate, route.legs.first().points.first())
+        assertEquals(preview.points.selectedIds.toSet(), route.visitedOrder.toSet())
+        assertNull(LocalRoutePreviewEngine.reviewProblem(config, true, graph, preview, null, now, 0, zone, metric))
+    }
+
     @Test fun `local preview waits for origin review then visits the fixed points with no graph mutation`() {
         val pending=(prepare() as PreviewPreparation.Ready).preview
         assertNull(pending.route)
